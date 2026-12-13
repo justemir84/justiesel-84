@@ -92,10 +92,31 @@
 
   // --- VidBolt backend -------------------------------------------------------
 
-  function vidboltResolve(qs) {
-    return fetchTimeout(VIDBOLT + "/api/resolve?" + qs, {
-      headers: { "User-Agent": UA, Accept: "application/json", Referer: VIDBOLT + "/" }
-    }).then(function (r) { return r.ok ? r.json() : null; }, function () { return null; });
+  // VidBolt player sayfasindaki kisa omurlu __vbTok (vidbolt.js ile ayni akis):
+  // Sec-Fetch basliklari olmadan Cloudflare /api/resolve'a 403 doner;
+  // token olmadan da istekler 429'a takilabilir.
+  function vidboltResolve(qs, tok) {
+    var headers = {
+      "User-Agent": UA, Accept: "application/json", Referer: VIDBOLT + "/",
+      "Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Site": "same-origin"
+    };
+    if (tok) headers["x-vb-token"] = tok;
+    return fetchTimeout(VIDBOLT + "/api/resolve?" + qs, { headers: headers })
+      .then(function (r) { return r.ok ? r.json() : null; }, function () { return null; });
+  }
+
+  function fetchVbToken(tmdbId, isTv, s, e) {
+    var path = isTv ? "/tv/" + tmdbId + "/" + s + "/" + e : "/movie/" + tmdbId;
+    return fetchTimeout(VIDBOLT + path, {
+      headers: {
+        "User-Agent": UA, Referer: VIDBOLT + "/",
+        "Sec-Fetch-Dest": "iframe", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "same-origin"
+      }
+    }).then(function (r) { return r.ok ? r.text() : ""; }, function () { return ""; })
+      .then(function (txt) {
+        var m = String(txt || "").match(/__vbTok="([^"]+)"/);
+        return m ? m[1] : "";
+      });
   }
 
   function mediaInfoFromMaster(txt) {
@@ -252,16 +273,18 @@
       return picked.slice(0, MAX_STREAMS).map(toStream);
     }
 
-    return vidboltResolve(qs).then(function (j) {
+    return fetchVbToken(tmdbId, isTv, s, e).then(function (tok) {
+    return vidboltResolve(qs, tok).then(function (j) {
       var found = build(pick(j));
       if (found.length) return found;
-      return pAll(PREFERS.map(function (p) { return vidboltResolve(qs + "&prefer=" + p); })).then(function (rs) {
+      return pAll(PREFERS.map(function (p) { return vidboltResolve(qs + "&prefer=" + p, tok); })).then(function (rs) {
         for (var i = 0; i < rs.length; i++) {
           var f = build(pick((rs[i] && rs[i].ok) ? rs[i].v : null));
           if (f.length) return f;
         }
         return [];
       });
+    });
     });
   }
 
@@ -279,7 +302,7 @@
   function parseEmbed(html) {
     var i = String(html || "").indexOf("masterPlaylist");
     var seg = i >= 0 ? String(html).slice(i, i + 700) : "";
-    return { url: grab(seg, "url"), token: grab(seg, "token"), expires: grab(seg, "expires") };
+    return { url: grab(seg, "url"), token: grab(seg, "token"), expires: grab(seg, "expires"), asn: grab(seg, "asn") };
   }
 
   function parseSubTracks(master) {
@@ -358,7 +381,9 @@
             var mp = parseEmbed(html);
             if (!mp.url) return [];
             var sep = mp.url.indexOf("?") >= 0 ? "&" : "?";
-            var playlistUrl = mp.url + sep + "token=" + mp.token + "&expires=" + mp.expires + "&h=1&lang=" + lang;
+            var playlistUrl = mp.url + sep + "token=" + encodeURIComponent(mp.token) + "&expires=" + encodeURIComponent(mp.expires);
+            if (mp.asn) playlistUrl += "&asn=" + encodeURIComponent(mp.asn);
+            playlistUrl += "&lang=" + encodeURIComponent(lang);
             return fetchTimeout(playlistUrl, { headers: { "User-Agent": UA, Accept: "*/*", Referer: embedUrl } })
               .then(function (r) { return r.ok ? r.text() : ""; }, function () { return ""; })
               .then(function (master) {
