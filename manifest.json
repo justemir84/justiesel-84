@@ -1,7 +1,7 @@
 {
   "name": "Justelemir",
-  "version": "2.4.34",
-  "description": "Dexter.pw, KMMovies, YTS, VidCloud, NetMirror, MoviesAPI, PopWatch, Vidlove, VidRift, VidBolt, ThugTV, 123Movies, VixSrc, VidRock, 4KHDHub, 4KHD Club, MoviesDrive, UHDMovies, FrameX TV sağlayıcıları",
+  "version": "2.4.35",
+  "description": "Dexter.pw, KMMovies, YTS, VidCloud, NetMirror, MoviesAPI, PopWatch, Vidlove, VidRift, VidBolt, ThugTV, 123Movies, VixSrc, VidRock, 4KHDHub, 4KHD Club, MoviesDrive, UHDMovies, FrameX TV, TungTube sağlayıcıları",
   "scrapers": [
     {
       "id": "dexterpw",
@@ -391,6 +391,27 @@
       "contentLanguage": [
         "en"
       ]
+    },
+    {
+      "id": "tungtube",
+      "name": "TungTube",
+      "version": "1.1.0",
+      "description": "media.tung.download (TungTube); indexer + önbellek listesi, /api/play ile hazır dosya, doğrudan MP4/MKV, codec/ses/HDR etiketleri ve ortalama Mbps, çok dilli VTT altyazı",
+      "filename": "providers/tungtube.js",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "enabled": true,
+      "hasSettings": false,
+      "formats": [
+        "mp4",
+        "mkv"
+      ],
+      "contentLanguage": [
+        "en"
+      ],
+      "logo": "https://www.google.com/s2/favicons?domain=tung.download&sz=128"
     }
   ]
 }
