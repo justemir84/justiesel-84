@@ -3,9 +3,11 @@
  * Flow: TMDB -> /api/streams (indexer + cache list) -> /api/play -> direct MP4/MKV
  *       on v.tung.download, plus /api/title (IMDb id) -> /api/subs/search -> VTT.
  *
- * Site behaviour: /api/play answers with the file the server already prepared for
- * that title (per season/episode), whatever info_hash is sent. So one cached item
- * is enough for one playable stream; extra items would only duplicate the link.
+ * Site behaviour: /api/play serves an item directly when it is in the server's
+ * prepared set, otherwise it races the prepared files of that title and can answer
+ * with a lower quality than the one requested (`raced` in the response). So the
+ * returned file name is checked: a 4K request that comes back 1080p is kept only as
+ * a fallback and other candidates are tried until the budget runs out.
  * Season packs can answer with the previous episode's file, so the name is checked
  * against the requested SxxExx and asked again until it matches.
  *
@@ -18,10 +20,11 @@
   var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
   var TIMEOUT = 12000;
   var STREAMS_TIMEOUT = 12000;
-  var PLAY_TIMEOUT = 10000;
-  var PLAY_DEADLINE = 20000;     // stop polling /api/play this long after start
+  var PLAY_TIMEOUT = 20000;      // /api/play can hold the request ~20 s while starting playback
+  var PLAY_DEADLINE = 34000;     // stop trying candidates this long after start
+  var CANDIDATE_WAIT = 25000;    // max time spent on one candidate (leaves room to try another)
   var POLL_DELAY = 1800;
-  var MAX_ATTEMPTS = 2;          // cached items to try when a play answer is bad
+  var MAX_ATTEMPTS = 6;          // cached items to try when a play answer is bad/lower quality
   var MAX_MISMATCH = 3;          // extra /api/play calls when it answers another episode
   var MAX_SUBS = 14;
   var HARD_BUDGET = 55000;       // Nuvio kills a scraper at 60 s; keep it below
@@ -125,17 +128,19 @@
   }
 
   /* Cached/owned items only: they are the ones /api/play can answer in seconds.
-     The server ignores which info_hash it gets, so the order only picks the label. */
+     Best quality first (4K before 1080p), then prepared/browser/score, because
+     /api/play may race and hand back a lower quality than the item asked for. */
   function pickCandidates(items) {
     var list = (items || []).filter(function (x) {
       return x && x.info_hash && x.magnet && (x.cached === true || x.owned === true);
     });
     list.sort(function (a, b) {
-      var d = (b.owned ? 1 : 0) - (a.owned ? 1 : 0);
+      var d = qRank(qFromText(b.quality) || qFromText(b.title)) -
+        qRank(qFromText(a.quality) || qFromText(a.title));
+      if (d) return d;
+      d = (b.owned ? 1 : 0) - (a.owned ? 1 : 0);
       if (d) return d;
       d = (b.browser ? 1 : 0) - (a.browser ? 1 : 0);
-      if (d) return d;
-      d = qRank(qFromText(b.quality)) - qRank(qFromText(a.quality));
       if (d) return d;
       d = (Number(b.score) || 0) - (Number(a.score) || 0);
       if (d) return d;
@@ -174,7 +179,9 @@
       hevc: 1
     };
     if (ctx.isTv) { body.season = ctx.season; body.episode = ctx.episode; }
-    return postJson(BASE + "/api/play", body, PLAY_TIMEOUT).then(function (r) {
+    var left = deadline - Date.now();
+    var timeout = Math.max(1500, Math.min(PLAY_TIMEOUT, left));
+    return postJson(BASE + "/api/play", body, timeout).then(function (r) {
       if (!r) return null;
       if (r.state === "ready" && r.url) {
         /* Season-pack torrents can answer with a stale file of another episode
@@ -202,14 +209,32 @@
     }, function () { return null; });
   }
 
+  /* The file the server actually serves is what counts: a raced answer can be a
+     different (lower) quality than the candidate that was asked for. */
+  function qualityVerdict(item, res) {
+    var want = qRank(qFromText(item && item.quality) || qFromText(item && item.title));
+    var got = qRank(qFromText(res && res.file));
+    if (!want || !got || got >= want) return "ok";
+    return "low";
+  }
+
   function tryCandidates(list, ctx, deadline) {
     var n = Math.min(list.length, MAX_ATTEMPTS);
-    var idx = 0;
+    var idx = 0, fallback = null;
     function step() {
-      if (idx >= n || Date.now() > deadline) return Promise.resolve(null);
+      if (idx >= n || Date.now() > deadline) {
+        if (fallback) console.log(ctx.tag + " Falling back to lower quality: " + fallback.res.file);
+        return Promise.resolve(fallback);
+      }
       var item = list[idx++];
-      return resolve(item, ctx, deadline).then(function (res) {
-        if (res) return { res: res, item: item };
+      var candDeadline = Math.min(deadline, Date.now() + CANDIDATE_WAIT);
+      return resolve(item, ctx, candDeadline).then(function (res) {
+        if (!res) return step();
+        if (qualityVerdict(item, res) === "ok") return { res: res, item: item };
+        var rank = qRank(qFromText(res.file));
+        console.log(ctx.tag + " Asked " + (item.quality || "?") + " but got " +
+          (qFromText(res.file) || "lower") + " (" + res.file + "), trying next");
+        if (!fallback || rank > fallback.rank) fallback = { res: res, item: item, rank: rank };
         return step();
       });
     }
@@ -569,6 +594,7 @@
       buildSubs: buildSubs,
       verifySubs: verifySubs,
       pickCandidates: pickCandidates,
+      qualityVerdict: qualityVerdict,
       matchesEpisode: matchesEpisode,
       pickCodec: pickCodec,
       detectHdr: detectHdr,
