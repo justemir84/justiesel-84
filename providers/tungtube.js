@@ -344,6 +344,118 @@
     });
   }
 
+  /* Streams carry quality/codec/source/audio/size, but no bitrate and no
+     structured HDR/DV/Atmos flag - those only appear in the torrent name.
+     /api/play can hand back a file from a different torrent than the candidate,
+     so codec/source/audio are read from the actual file name first.
+     Bitrate is the average of the real file: size from /api/play / runtime from
+     /api/title (movie) or /api/season (episode). */
+  function codecFromText(text) {
+    var s = String(text || "");
+    if (/\b(x265|hevc|h\.?265)\b/i.test(s)) return "H.265";
+    if (/\b(x264|avc|h\.?264)\b/i.test(s)) return "H.264";
+    if (/\bvp9\b/i.test(s)) return "VP9";
+    if (/\bav1\b/i.test(s)) return "AV1";
+    return "";
+  }
+
+  function pickCodec(item, file) {
+    var fromFile = codecFromText(file);
+    if (fromFile) return fromFile;
+    var c = String((item && item.codec) || "").trim();
+    if (c) return c;
+    return codecFromText(item && item.title);
+  }
+
+  function detectHdr(text) {
+    var s = String(text || "");
+    if (/dolby[\s._-]*vision|\bdovi\b|\bdv\b/i.test(s)) return "DV";
+    if (/hdr10(?:plus|\+)|\bhdr10p\b/i.test(s)) return "HDR10+";
+    if (/\bhdr10\b/i.test(s)) return "HDR10";
+    if (/\bhdr\b/i.test(s)) return "HDR";
+    return "";
+  }
+
+  function channelsOf(text) {
+    var m = String(text || "").match(/(?:^|[^0-9])([257])\.1(?:[^0-9]|$)/);
+    return m ? m[1] + ".1" : "";
+  }
+
+  function audioTokens(text) {
+    var s = String(text || "");
+    var out = [];
+    if (/atmos/i.test(s)) out.push("Atmos");
+    if (/truehd/i.test(s)) out.push("TrueHD");
+    if (/dts[\s._-]?hd/i.test(s)) out.push("DTS-HD");
+    else if (/\bdts(?![a-z])/i.test(s)) out.push("DTS");
+    if (/\b(ddp|eac3|dd\+|dolby[\s._-]*digital[\s._-]*plus)(?![a-z])/i.test(s)) out.push("DDP");
+    else if (/\b(ac3|dd5|dolby[\s._-]*digital)(?![a-z])/i.test(s)) out.push("AC3");
+    if (/\baac(?![a-z])/i.test(s)) out.push("AAC");
+    if (/\bflac(?![a-z])/i.test(s)) out.push("FLAC");
+    if (/\bopus(?![a-z])/i.test(s)) out.push("Opus");
+    return out;
+  }
+
+  function audioLabel(item, file) {
+    var fromFile = audioTokens(file);
+    var toks = fromFile.length ? fromFile : audioTokens(item && item.title);
+    var a = String((item && item.audio) || "").trim();
+    if (!fromFile.length) {
+      audioTokens(a).forEach(function (t) {
+        if (toks.indexOf(t) === -1) toks.push(t);
+      });
+    }
+    if (!toks.length) return a;
+    var ch = (fromFile.length ? channelsOf(file) : "") || channelsOf(a) ||
+      channelsOf(file) || channelsOf(item && item.title);
+    var joined = toks.join(" ");
+    if (ch && joined.indexOf(ch) === -1) joined += " " + ch;
+    if (/\b10[\s._-]?bit\b/i.test(String(file || "") + " " + String((item && item.title) || "")) &&
+        joined.indexOf("10bit") === -1) {
+      joined = joined ? joined + " 10bit" : "10bit";
+    }
+    return joined;
+  }
+
+  /* /api/play returns the file the server prepared, which can belong to another
+     torrent than the chosen candidate. So source comes from the file name only;
+     seeders/indexer are not shown because they describe a torrent the user is
+     not streaming from (playback is a direct HTTP file). */
+  function pickSource(text) {
+    return sourceFromText(text);
+  }
+
+  function sourceFromText(text) {
+    var s = String(text || "");
+    var m = s.match(/\b(bluray|brrip|bdrip|web[\s._-]?dl|webrip|hdtv|dvdrip|remux)\b/i);
+    if (!m) return "";
+    var v = m[1].toLowerCase().replace(/[\s._-]/g, "");
+    if (v === "bluray") return "BluRay";
+    if (v === "brrip") return "BRRip";
+    if (v === "bdrip") return "BDRip";
+    if (v === "webdl") return "WEB-DL";
+    if (v === "webrip") return "WEBRip";
+    if (v === "hdtv") return "HDTV";
+    if (v === "dvdrip") return "DVDRip";
+    return "Remux";
+  }
+
+  function bitrateMbps(bytes, runtimeMin) {
+    var b = Number(bytes) || 0, m = Number(runtimeMin) || 0;
+    if (!b || !m) return "";
+    var mbps = (b * 8) / (m * 60) / 1e6;
+    if (!isFinite(mbps) || mbps <= 0) return "";
+    return (mbps >= 100 ? Math.round(mbps) : mbps.toFixed(1)) + " Mbps";
+  }
+
+  function seasonRuntime(seasonJson, episode) {
+    var list = (seasonJson && seasonJson.episodes) || [];
+    for (var i = 0; i < list.length; i++) {
+      if (Number(list[i].number) === Number(episode)) return Number(list[i].runtime) || 0;
+    }
+    return 0;
+  }
+
   function finalize(res, item, ctx, info) {
     var url = res.url;
     var file = res.file || String(url).split("/").pop() || "video";
@@ -351,12 +463,21 @@
     var sizeH = fmtSize(res.size) || item.size_human || "";
     var isMp4 = /\.mp4(?:$|[?#])/i.test(file) || /mp4/i.test(res.mime || "");
     var display = displayName(info, ctx);
+    var runtime = Number(ctx.runtime) || Number(info && info.runtime) || 0;
 
     var meta = [];
     if (quality && quality !== "Auto") meta.push(quality);
     if (sizeH) meta.push(sizeH);
-    if (item.seeders) meta.push(item.seeders + " seeds");
-    if (item.indexer) meta.push(item.indexer);
+    var mbps = bitrateMbps(res.size || item.size, runtime);
+    if (mbps) meta.push(mbps);
+    var codec = pickCodec(item, file);
+    if (codec) meta.push(codec);
+    var audio = audioLabel(item, file);
+    if (audio) meta.push(audio);
+    var hdr = detectHdr(file);
+    if (hdr) meta.push(hdr);
+    var source = pickSource(file);
+    if (source) meta.push(source);
 
     var stream = {
       name: "TungTube " + quality,
@@ -402,6 +523,10 @@
       (ctx.isTv ? " S" + ctx.season + "E" + ctx.episode : ""));
 
     var infoP = getJson(BASE + "/api/title/" + (ctx.isTv ? "tv" : "movie") + "/" + ctx.tmdbId, 12000);
+    var seasonP = ctx.isTv
+      ? getJson(BASE + "/api/season/" + ctx.tmdbId + "/" + ctx.season, 8000)
+      : Promise.resolve(null);
+    var metaP = Promise.all([infoP, seasonP]);
 
     return getJson(listUrl, STREAMS_TIMEOUT).then(function (list) {
       if (!list || !Array.isArray(list.items) || !list.items.length) {
@@ -416,7 +541,11 @@
       var deadline = started + PLAY_DEADLINE;
       return tryCandidates(cands, ctx, deadline).then(function (hit) {
         if (!hit) { console.log(ctx.tag + " No playable version"); return []; }
-        return infoP.then(function (info) {
+        return metaP.then(function (arr) {
+          var info = arr[0], season = arr[1];
+          ctx.runtime = ctx.isTv
+            ? seasonRuntime(season, ctx.episode)
+            : Number(info && info.runtime) || 0;
           return finalize(hit.res, hit.item, ctx, info || null);
         });
       });
@@ -441,6 +570,12 @@
       verifySubs: verifySubs,
       pickCandidates: pickCandidates,
       matchesEpisode: matchesEpisode,
+      pickCodec: pickCodec,
+      detectHdr: detectHdr,
+      audioLabel: audioLabel,
+      pickSource: pickSource,
+      bitrateMbps: bitrateMbps,
+      seasonRuntime: seasonRuntime,
       displayName: displayName,
       isTvType: isTvType
     }
