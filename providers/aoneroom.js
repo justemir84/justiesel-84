@@ -52,7 +52,21 @@
   function pad(n) { return (n < 10 ? "0" : "") + n; }
 
   function slugify(t) {
-    return String(t || "").toLowerCase()
+    var s = String(t || "").toLowerCase();
+    var map = {
+      "\u0131": "i", "\u0130": "i", "\u015f": "s", "\u011f": "g",
+      "\u00fc": "u", "\u00f6": "o", "\u00e7": "c", "\u00e2": "a",
+      "\u00ee": "i", "\u00fb": "u"
+    };
+    var out = "", i, ch;
+    for (i = 0; i < s.length; i++) {
+      ch = s.charAt(i);
+      out += map[ch] || ch;
+    }
+    if (typeof out.normalize === "function") {
+      try { out = out.normalize("NFKD").replace(/[\u0300-\u036f]/g, ""); } catch (e) {}
+    }
+    return out
       .replace(/&/g, " and ")
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-+|-+$/g, "");
@@ -86,6 +100,11 @@
       return grabList(encodeURIComponent(title + " " + year));
     }).then(function (list) {
       var want = slugify(title);
+      if (!want) return [];
+      list = list.filter(function (x) {
+        return x.slug === want || x.slug.indexOf(want + "-") === 0;
+      });
+      if (!list.length) return [];
       list.sort(function (a, b) {
         var pa = a.slug.indexOf(want) === 0 ? 0 : 1;
         var pb = b.slug.indexOf(want) === 0 ? 0 : 1;
@@ -163,10 +182,10 @@
           if (data) {
             (data.streams || []).forEach(function (x) {
               // Sadece 1080p ve ustu cozunurlukler (720p ve alti elenir).
-              if (x && x.url && !seenU[x.url] && qRank(qFromRes(x.resolutions)) >= 3) { seenU[x.url] = 1; usable.push(x); }
+              if (x && x.url && !seenU[x.url] && qRank(qFromRes(x.resolutions)) >= 2) { seenU[x.url] = 1; usable.push(x); }
             });
             (data.hls || []).forEach(function (x) {
-              if (x && x.url && !seenU[x.url] && qRank(qFromRes(x.resolutions)) >= 3) { seenU[x.url] = 1; x._hls = 1; usable.push(x); }
+              if (x && x.url && !seenU[x.url] && qRank(qFromRes(x.resolutions)) >= 2) { seenU[x.url] = 1; x._hls = 1; usable.push(x); }
             });
           }
           if (!usable.length) return tryNext();
