@@ -1,6 +1,6 @@
 {
   "name": "Justelemir",
-  "version": "2.4.37",
+  "version": "2.5.0",
   "description": "Dexter.pw, KMMovies, YTS, VidCloud, NetMirror, MoviesAPI, PopWatch, Vidlove, VidRift, VidBolt, ThugTV, 123Movies, VixSrc, VidRock, 4KHDHub, 4KHD Club, MoviesDrive, UHDMovies, FrameX TV, TungTube sağlayıcıları",
   "scrapers": [
     {
@@ -231,7 +231,7 @@
     {
       "id": "aoneroom",
       "name": "123Movies",
-      "version": "1.0.1",
+      "version": "1.1.0",
       "description": "aoneroom altyapısı; 1080p'ye kadar MP4, SRT altyazı",
       "filename": "providers/aoneroom.js",
       "supportedTypes": [
