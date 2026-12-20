@@ -1,6 +1,6 @@
 {
   "name": "Justelemir",
-  "version": "2.5.5",
+  "version": "2.5.6",
   "description": "Dexter.pw, KMMovies, YTS, VidCloud, NetMirror, PopWatch, Vidlove, VidRift, VidBolt, ThugTV, 123Movies, VixSrc, VidRock, 4KHDHub, 4KHD Club, MoviesDrive, UHDMovies, FrameX TV, TungTube, Koddo sağlayıcıları",
   "scrapers": [
     {
@@ -397,7 +397,7 @@
     {
       "id": "koddo",
       "name": "Koddo",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "koddo.to - film ve dizi kaynaklari; Koddo indirme dosyalari (MKV/MP4), Glendale HLS ve dogrulanmis alternatif sunucular",
       "filename": "providers/koddo.js",
       "supportedTypes": [
