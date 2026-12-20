@@ -397,7 +397,7 @@
     {
       "id": "koddo",
       "name": "Koddo",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "description": "koddo.to - film ve dizi kaynaklari; Koddo indirme dosyalari (MKV/MP4), Glendale HLS ve dogrulanmis alternatif sunucular",
       "filename": "providers/koddo.js",
       "supportedTypes": [
