@@ -1,3 +1,13 @@
+/*
+ * NetMirror (net11.cc/NewTV) — Eclipsia soryn uyarlaması.
+ * KRİTİK: player.php öncesi otp.php adımı şart. otp=111111 (base64 MTExMTEx)
+ * ile usertoken alınır, player.php bu token'la çağrılır. Token'sız çağrıda
+ * sunucu status:"otp" + imzasız link döner; master da in=unknown ile
+ * 600 sn'lik abuse videosuna (files/220884) düşer. Bu yüzden
+ * hasValidStreamToken + status kontrolü kaldırılmamalı; token/link
+ * geçersizse stream döndürme. justnet.js ile karıştırma: o net78.cc
+ * üzerinden MovieBox subject kataloğudur, bu dosya NewTV hattıdır.
+ */
 function getStreams(tmdbId, mediaType, season, episode) {
     var BASE_URL = "https://tv.imgcdn.kim/newtv/";
     var TMDB_API = "https://api.themoviedb.org/3";
@@ -224,14 +234,45 @@ function getStreams(tmdbId, mediaType, season, episode) {
                     };
 
                     var label = "NetMirror \u2022 " + catalog.label;
-                    return [{
-                        name: label,
-                        title: label,
-                        url: masterUrl,
-                        quality: "Auto",
-                        type: "hls",
-                        headers: streamHeaders
-                    }];
+                    function buildStream(audioLangs) {
+                        var hasTurkish = audioLangs.indexOf("tur") !== -1 || audioLangs.indexOf("trk") !== -1 || audioLangs.indexOf("tr") !== -1;
+                        var hasEnglish = audioLangs.indexOf("eng") !== -1 || audioLangs.indexOf("en") !== -1;
+                        return [{
+                            name: label,
+                            title: label + (hasTurkish ? " \u2022 T\u00fcrk\u00e7e Ses" : ""),
+                            url: masterUrl,
+                            quality: "Auto",
+                            type: "hls",
+                            language: hasTurkish ? "tr" : (hasEnglish ? "en" : ""),
+                            headers: streamHeaders
+                        }];
+                    }
+                    function audioLanguages(masterText) {
+                        var langs = [];
+                        var re = /#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*/gi;
+                        var m;
+                        while ((m = re.exec(String(masterText || ""))) !== null) {
+                            var lm = /LANGUAGE="([^"]+)"/i.exec(m[0]);
+                            var code = lm ? lm[1].toLowerCase() : "";
+                            if (!code) {
+                                var nm = /NAME="([^"]+)"/i.exec(m[0]);
+                                var nmText = nm ? nm[1].toLowerCase() : "";
+                                if (nmText.indexOf("turkish") !== -1) code = "tur";
+                                else if (nmText.indexOf("english") !== -1) code = "eng";
+                            }
+                            if (code && langs.indexOf(code) === -1) langs.push(code);
+                        }
+                        return langs;
+                    }
+                    // Master icindeki ses track'lerini oku: Turkce ses varsa etiketle
+                    // ve one al. Okunamazsa stream'i oldugu gibi dondur.
+                    return fetch(masterUrl, { headers: streamHeaders }).then(function (response) {
+                        return response && response.ok ? response.text() : "";
+                    }).then(function (masterText) {
+                        return buildStream(audioLanguages(masterText));
+                    }).then(null, function () {
+                        return buildStream([]);
+                    });
                 });
             });
         });
@@ -268,7 +309,14 @@ function getStreams(tmdbId, mediaType, season, episode) {
                     streams.push(list[j]);
                 }
             }
-            return streams;
+            // Turkce ses track'i iceren master'lar one alinir.
+            var turkishStreams = [];
+            var otherStreams = [];
+            for (var k = 0; k < streams.length; k++) {
+                if (streams[k].language === "tr") turkishStreams.push(streams[k]);
+                else otherStreams.push(streams[k]);
+            }
+            return turkishStreams.concat(otherStreams);
         });
     }).then(null, function () {
         return [];
