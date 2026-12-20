@@ -10,7 +10,8 @@ const LANGS = {
     hindi: "Hindi", indonesian: "Indonesian", italian: "Italian", japanese: "Japanese",
     kannada: "Kannada", korean: "Korean", malayalam: "Malayalam", marathi: "Marathi",
     portuguese: "Portuguese", punjabi: "Punjabi", russian: "Russian", spanish: "Spanish",
-    tamil: "Tamil", telugu: "Telugu", thai: "Thai", turkish: "Turkish",
+    tamil: "Tamil", telugu: "Telugu", thai: "Thai", turkish: "Turkish", "türkçe": "Turkish", turkce: "Turkish", tr: "Turkish",
+    en: "English", eng: "English",
     urdu: "Urdu", vietnamese: "Vietnamese",
 };
 const HEADERS = {
@@ -83,7 +84,10 @@ function formatFileSize(bytes) {
 }
 
 function selectDubVariants(payload) {
-    const preferred = ["Hindi", "Bengali", "Tamil", "Telugu", "Malayalam", "Kannada", "Urdu", "Punjabi", "Gujarati", "Marathi"];
+    // Yalniz Turkce ve Ingilizce dublaj donulur; Hindi/Telugu/Tamil vb. varyantlar
+    // istek uzerine elenir. Turkce sira en onde oldugu icin katalogda Turkce dublaj
+    // varsa slice'a takilmadan her zaman doner.
+    const preferred = ["Turkish", "English"];
     const rank = (language) => {
         const index = preferred.indexOf(language);
         return index < 0 ? preferred.length : index;
@@ -100,10 +104,11 @@ function selectDubVariants(payload) {
                 .map((token) => LANGS[token.toLowerCase()])
                 .find(Boolean),
         }))
-        .filter((variant) => variant.subjectId && variant.detailPath && variant.language)
+        .filter((variant) => variant.subjectId && variant.detailPath && preferred.indexOf(variant.language) !== -1)
         .sort((left, right) => rank(left.language) - rank(right.language))
         .filter((variant, index, all) => all.findIndex((other) => other.subjectId === variant.subjectId) === index)
-        .slice(0, 4);
+        .filter((variant, index, all) => all.findIndex((other) => other.language === variant.language) === index)
+        .slice(0, preferred.length);
 }
 
 function extractStreams(payload, language) {
