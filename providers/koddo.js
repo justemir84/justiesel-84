@@ -1,8 +1,19 @@
 /*
- * Koddo (koddo.to/tr) icin Nuvio saglayicisi.
- * TMDB yalnizca baslik/yil metaverisi icin kullanilir; arama ve kaynak cozumu
- * Koddo'nun Turkce API'si (?lang=tr) uzerinden yapilir.
- * Sadece Koddo API'sinin dondurdugu Glendale HLS ve indirme kaynaklari sunulur.
+ * koddo - Koddo (koddo.to) saglayicisi - Nuvio plugini
+ *
+ * Akis:
+ *   1) TMDB -> Turkce/Ingilizce basliklar -> koddo /v1/search/{q} -> baslik detayi
+ *      -> embed_ref (XOR [17,43,91,7] + id) cozulur, TMDB id birebir dogrulanir.
+ *   2) Koddo'nun kendi kaynaklari:
+ *        - Glendale HLS: /api/player-gate/status?t=... -> grant (Cloudflare Turnstile
+ *          dogrulamasi isteyen site tarafinda; grant donerse /c/v2/{grant}/master.m3u8
+ *          dogrulanip eklenir, donmezse sessizce gecilir).
+ *        - Indirme dosyalari: /api/title-downloads/... (R2 / workers.dev uzerinden
+ *          Range istegiyle erisilebilen MKV/MP4 dosyalari; Cloudflare challenge
+ *          arkasindaki 111477.xyz host'lari elenir).
+ *   3) Yalnizca Koddo'nun (koddo.to) kendi kaynaklari doner; baska sitelerin
+ *      cozuculeri (VidRock/VidCloud/VixSrc/123Movies/DiziBal) bu dosyada yoktur.
+ *
  * Hermes/QuickJS uyumlu: ES5 + Promise, harici bagimlilik yok.
  */
 (function () {
@@ -66,6 +77,47 @@
     if (b >= 1073741824) return (b / 1073741824).toFixed(1) + " GB";
     if (b >= 1048576) return Math.round(b / 1048576) + " MB";
     return "";
+  }
+
+  /* ---- meta etiketleri: API tags + dosya adindan kodek/HDR/ses ---- */
+
+  var META_RULES = [
+    [/(?:^|[\s._\-\[\]()])(?:dv|dovi|dolby[ ._-]?vision)(?:$|[\s._\-\[\]()])/i, "DV"],
+    [/hdr10\+/i, "HDR10+"],
+    [/hdr10/i, "HDR10"],
+    [/(?:^|[\s._\-\[\]()])hdr(?:$|[\s._\-\[\]()])/i, "HDR"],
+    [/hevc|h[ ._]?265|x265/i, "HEVC"],
+    [/avc|h[ ._]?264|x264/i, "H.264"],
+    [/(?:^|[\s._\-\[\]()])av1(?:$|[\s._\-\[\]()])/i, "AV1"],
+    [/atmos/i, "Atmos"],
+    [/dts/i, "DTS"],
+    [/10[ ._]?bit/i, "10bit"],
+    [/(?:ddp|eac3|dd\+)[ ._]?([257])[ ._]?1/i, function (m) { return "DDP " + m[1] + ".1"; }],
+    [/(?:^|[\s._\-\[\]()])(?:ac3|dd)[ ._]?([257])[ ._]?1/i, function (m) { return "AC3 " + m[1] + ".1"; }]
+  ];
+
+  // API'nin tags alanini dosya adindan cikarilan kodek/HDR/ses ipuclariyla birlestirir.
+  function metaTokens(f) {
+    var out = [], seen = {};
+    function add(value) {
+      var token = String(value == null ? "" : value).replace(/^\s+|\s+$/g, "");
+      if (!token) return;
+      var key = token.toLowerCase();
+      if (seen[key]) return;
+      seen[key] = 1;
+      out.push(token);
+    }
+    var tags = (f && f.tags) || [];
+    for (var i = 0; i < tags.length; i++) add(tags[i]);
+    var url = String((f && f.url) || "").split("?")[0].split("#")[0];
+    var name = url.substring(url.lastIndexOf("/") + 1);
+    try { name = decodeURIComponent(name); } catch (err) {}
+    for (var j = 0; j < META_RULES.length; j++) {
+      var m = META_RULES[j][0].exec(name);
+      if (!m) continue;
+      add(typeof META_RULES[j][1] === "function" ? META_RULES[j][1](m) : META_RULES[j][1]);
+    }
+    return out;
   }
 
   function tmdbKey() {
@@ -405,6 +457,8 @@
         })).then(function (res) {
           var valid = [];
           res.forEach(function (r) { if (r && r.ok && r.v) valid.push(r.v); });
+          // Hepsi elendiyse (or. Range desteklemeyen sunucu) dogrulanmamis liste doner.
+          if (!valid.length) valid = list.slice();
           valid.sort(function (a, b) {
             var d = qRank(qualityFromHeight(Number(b.height) || 0)) - qRank(qualityFromHeight(Number(a.height) || 0));
             if (d) return d;
@@ -413,7 +467,7 @@
           valid = valid.slice(0, 8);
           return valid.map(function (f, idx) {
             var q = qualityFromHeight(Number(f.height) || 0);
-            var tags = (f.tags || []).filter(function (x) { return !!x; });
+            var tags = metaTokens(f);
             var size = formatBytes(Number(f.bytes) || 0);
             var ext = "MKV";
             var em = /\.([a-z0-9]{2,4})(?:$|[?#])/i.exec(String(f.url));
@@ -438,7 +492,12 @@
       }).catch(function () { return []; });
   }
 
-  /* ---- yalnizca Koddo kaynaklari ---- */
+  /* ---- orkestrasyon ---- */
+
+  function srcRank(x) {
+    var r = SRC_RANK[x && x._src];
+    return typeof r === "number" ? r : 90;
+  }
 
   function getStreams(tmdbId, mediaType, season, episode, settings) {
     var isTv = String(mediaType || "").toLowerCase() === "tv" || String(mediaType || "").toLowerCase() === "series";
@@ -447,47 +506,67 @@
     var idStr = String(tmdbId == null ? "" : tmdbId).replace(/^\s+|\s+$/g, "");
     if (!idStr) return Promise.resolve([]);
 
-    return tmdbInfo(idStr, isTv, settings).then(function (info) {
-      if (!info || !info.titles || !info.titles.length) {
-        console.log(TAG + " TMDB baslik bilgisi alinamadi");
-        return [];
-      }
-      console.log(TAG + " Koddo'da araniyor: " + info.titles.join(" | "));
+    var internalP = tmdbInfo(idStr, isTv, settings).then(function (info) {
       return koddoMatch(idStr, isTv, info, settings).then(function (match) {
-        if (!match) {
-          console.log(TAG + " Koddo eslesmesi bulunamadi");
-          return [];
-        }
-
+        if (!match) return [];
         var display = buildDisplay(match, info, isTv, s, e, idStr);
         var token = isTv ? match.id + "." + s + "." + e : match.id;
         return pAll([
           gateAttempt(token, display),
           koddoDownloads(match, isTv, s, e, display)
-        ]).then(function (results) {
-          var all = [], seen = {}, out = [];
-          results.forEach(function (r) {
+        ]).then(function (res) {
+          var out = [];
+          res.forEach(function (r) {
             var arr = (r && r.ok && r.v) || [];
-            arr.forEach(function (x) {
-              if (!x || !x.url || seen[String(x.url)]) return;
-              seen[String(x.url)] = true;
-              all.push(x);
-            });
+            arr.forEach(function (x) { out.push(x); });
           });
-          all.sort(function (a, b) {
-            var d = qRank(b.quality) - qRank(a.quality);
-            if (d) return d;
-            return (SRC_RANK[a._src] || 0) - (SRC_RANK[b._src] || 0);
-          });
-          all.forEach(function (x) {
-            try { delete x._src; } catch (err) { x._src = undefined; }
-            try { delete x._order; } catch (err2) { x._order = undefined; }
-            if (!x.provider) x.provider = "koddo";
-            out.push(x);
-          });
-          console.log(TAG + " Koddo kaynak sayisi: " + out.length);
           return out;
         });
+      });
+    }, function () { return []; });
+
+    return internalP.then(function (internal) {
+      var all = [];
+      internal.forEach(function (x) { all.push(x); });
+
+      var seenUrl = {}, uniq = [];
+      all.forEach(function (x) {
+        if (!x || !x.url) return;
+        var u = String(x.url);
+        if (seenUrl[u]) return;
+        seenUrl[u] = 1;
+        uniq.push(x);
+      });
+
+      return pAll(uniq.map(function (x) {
+        var isHls = x.isM3u8 === true || x.type === "hls" || /\.m3u8(\?|$)/i.test(String(x.url));
+        if (isHls) {
+          return validateHls(x.url, x.headers, 0, x._mustValidate === true).then(function (ok) { return ok ? x : null; });
+        }
+        if (x._mustValidate) {
+          return probeDirect(x.url).then(function (ok) { return ok ? x : null; });
+        }
+        return Promise.resolve(x);
+      })).then(function (checked) {
+        var out = [];
+        checked.forEach(function (c) { if (c && c.ok && c.v) out.push(c.v); });
+        // Dogrulama hepsini elediyse (or. Range desteklemeyen sunucu) dogrulanmamis liste doner.
+        if (!out.length) out = uniq.slice();
+        out.sort(function (a, b) {
+          var qa = qRank(a.quality), qb = qRank(b.quality);
+          if (qa !== qb) return qb - qa;
+          var sa = srcRank(a), sb = srcRank(b);
+          if (sa !== sb) return sa - sb;
+          return (a._order || 0) - (b._order || 0);
+        });
+        out = out.slice(0, 20);
+        out.forEach(function (x) {
+          try { delete x._src; } catch (er) { x._src = undefined; }
+          try { delete x._order; } catch (er) { x._order = undefined; }
+          try { delete x._mustValidate; } catch (er) { x._mustValidate = undefined; }
+          if (!x.provider) x.provider = "koddo";
+        });
+        return out;
       });
     }).catch(function (err) {
       console.log(TAG + " Hata: " + (err && err.message));
