@@ -1,4 +1,4 @@
-const PROVIDER = "NetMirror";
+const PROVIDER = "JustNet";
 // net79.cc artik net78.cc'ye 302 yapiyor; mirrorlar donuyor, sirayla denenir.
 const BASE_URLS = ["https://net78.cc", "https://net79.cc", "https://netmirrors.vip"];
 let BASE_URL = BASE_URLS[0];
