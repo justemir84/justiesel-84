@@ -56,7 +56,7 @@
     {
       "id": "vidcloud",
       "name": "VidCloud",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "filename": "providers/vidcloud.js",
       "supportedTypes": [
         "movie",
