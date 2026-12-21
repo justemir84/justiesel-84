@@ -20,15 +20,16 @@
 (function () {
   "use strict";
 
-  // thugtv.online ayni API'yi birden fazla host uzerinden sunuyor.
+  // Site thugtv.online'dan thugtv.cc'ye tasindi; eski hostlar yedek olarak tutulur.
   // Ana host engelli/oluysa siradaki host denenir.
   var API_BASES = [
+    "https://thugtv.cc/api",
     "https://api.thugtv.online/api",
     "https://thuktv-1.onrender.com/api",
     "https://thuktv-pmce.onrender.com/api",
     "https://thuktv-cuqn.onrender.com/api"
   ];
-  var SITE = "https://thugtv.online/";
+  var SITE = "https://thugtv.cc/";
   var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
   var TMDB_KEY = "90b2cae8d7161e8ba0f3836240d7d352";
   var TIMEOUT = 12000;
@@ -139,10 +140,12 @@
     var out = [], seen = {};
     (arr || []).forEach(function (s) {
       if (!s || !s.url || out.length >= MAX_SUBS) return;
-      var k = String(s.lang || s.label || "und").toLowerCase();
+      var label = s.label || s.lang || "und";
+      var k = String(label).toLowerCase();
       if (seen[k]) return;
       seen[k] = true;
-      out.push({ url: s.url, lang: s.label || s.lang || "und" });
+      // Nuvio "language" (ve gorunen "name") bekler; eski istemciler icin "lang" da yazilir.
+      out.push({ url: s.url, language: label, name: label, lang: label });
     });
     return out;
   }
