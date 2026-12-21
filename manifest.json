@@ -212,7 +212,7 @@
     {
       "id": "aoneroom",
       "name": "123Movies",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "aoneroom altyapısı; 1080p'ye kadar MP4, SRT altyazı",
       "filename": "providers/aoneroom.js",
       "supportedTypes": [
