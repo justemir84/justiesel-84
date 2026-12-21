@@ -117,7 +117,10 @@
     var c = seedCache[mediaId];
     if (c && c.exp > Date.now() + 5000) return Promise.resolve(c.seed);
     return fetchTimeout(API + "/seed?mediaId=" + encodeURIComponent(mediaId), {
-      headers: { "User-Agent": UA, Accept: "application/json", Referer: REF }
+      // Accept-Language zorunlu: wecollege Cloudflare'i bunu gondermeyen
+      // native istemcileri (OkHttp/curl) 403 "forbidden" ile reddediyor.
+      // Tarayicilar ve Node undici bunu otomatik ekledigi icin sorun gizlendi.
+      headers: { "User-Agent": UA, Accept: "application/json", "Accept-Language": "en-US,en;q=0.9", Referer: REF }
     }).then(function (r) {
       if (!r.ok) throw new Error("seed " + r.status);
       return r.json();
@@ -167,7 +170,7 @@
       "&totalSeasons=" + (p.totalSeasons || 1) + "&episodeId=" + (p.episodeId || 1) + "&seasonId=" + (p.seasonId || 1) +
       "&tmdbId=" + encodeURIComponent(mediaId) + "&imdbId=" + encodeURIComponent(p.imdbId || "") + "&enc=2&seed=" + encodeURIComponent(seed);
     return fetchTimeout(API + "/" + region + "/sources?" + qp, {
-      headers: { "User-Agent": UA, Accept: "*/*", Referer: REF }
+      headers: { "User-Agent": UA, Accept: "*/*", "Accept-Language": "en-US,en;q=0.9", Referer: REF }
     }).then(function (r) {
       return r.text().then(function (t) {
         if (!t || t.charAt(0) === "{") return null;
@@ -211,10 +214,15 @@
         REGIONS.forEach(function (rg) {
           chain = chain.then(function (found) {
             if (found) return found;
-            return fetchSources(rg, p, mid, seed).then(function (d) {
-              if (d && Array.isArray(d.sources) && d.sources.length) return { region: rg, data: d };
-              return null;
-            });
+            // Her bolge denemesinde seed'i tazele: zincir uzarsa (yavas ag)
+            // ilk seed'in 30sn'lik omru dolar, sunucu 401 doner ve tum
+            // bolgeler bos donerdi. getSeed cache'li; suresi dolmussa yeniler.
+            return getSeed(mid).then(function (freshSeed) {
+              return fetchSources(rg, p, mid, freshSeed).then(function (d) {
+                if (d && Array.isArray(d.sources) && d.sources.length) return { region: rg, data: d };
+                return null;
+              });
+            }, function () { return null; });
           });
         });
         return chain.then(function (hit) {
@@ -243,7 +251,7 @@
               quality: q,
               isM3u8: true,
               type: "hls",
-              headers: { Referer: REF, Origin: "https://www.vidy.st", "User-Agent": UA },
+              headers: { Referer: REF, Origin: "https://www.vidy.st", "User-Agent": UA, "Accept-Language": "en-US,en;q=0.9" },
               subtitles: subs,
               provider: "vidcloud"
             };
