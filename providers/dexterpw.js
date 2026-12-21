@@ -135,9 +135,10 @@
   }
 
   function subtitleName(file) {
-    var parts = [];
+    var parts = ["Dexter"];
     if (file.source) parts.push(String(file.source));
-    var rel = String(file.release || "").replace(/[._]+/g, " ").replace(/\s+/g, " ").trim();
+    var rel = String(file.release || "").replace(/[._]+/g, " ").replace(/\s+/g, " ")
+      .replace(/^[\s\-:]+/, "").replace(/[\s\-:]+$/, "").trim();
     if (rel) parts.push(rel);
     if (file.forced) parts.push("Forced");
     if (file.machine) parts.push("Machine");
@@ -219,7 +220,9 @@
         cands: m.candidates.slice(0, m.maxInspect),
         next: 0,
         kept: [],
-        pending: 0
+        pending: 0,
+        tried: 0,
+        responded: 0
       });
     }
 
@@ -262,11 +265,15 @@
           st.pending++;
           active++;
           requests++;
+          st.tried++;
           var subUrl = BASE_URL + "/api/subs/file/" + path + "/" + encodeURIComponent(String(file.id)) + ".vtt";
           headSubtitle(subUrl).then(function (state, f, res) {
             active--;
             state.pending = Math.max(0, state.pending - 1);
-            if (res.responded) gotResponse = true;
+            if (res.responded) {
+              gotResponse = true;
+              state.responded++;
+            }
             if (res.ok && state.kept.length < state.meta.keep && keptCount() < SUBS_MAX_COUNT) {
               state.kept.push(f);
             }
@@ -280,13 +287,20 @@
     }).then(function () {
       var out = [];
       for (var i = 0; i < states.length && out.length < SUBS_MAX_COUNT; i++) {
-        var ranked = states[i].kept.slice().sort(subCompare);
+        var st = states[i];
+        var ranked = st.kept.slice().sort(subCompare);
         for (var j = 0; j < ranked.length && out.length < SUBS_MAX_COUNT; j++) {
           out.push(buildSubtitle(ranked[j], path));
         }
+        // Bu dil icin yapilan HEAD isteklerinin hepsi zaman asimina ugradiysa
+        // (ornek: yavas mobil baglanti) en iyi adayi dogrulanmamis olarak yine sun;
+        // aksi halde Turkce/Ingilizce altyazi listede hic gorunmeyebilir.
+        if (!ranked.length && st.kept.length === 0 && st.tried > 0 && st.responded === 0 && st.cands.length) {
+          out.push(buildSubtitle(st.cands[0], path));
+        }
       }
-      // HEAD istekleri hic yanit vermediyse (ornek: HEAD desteklenmiyorsa) dogrulanmamis
-      // ilk adaylari yine de sun; aksi halde olu linkleri gostermeyelim.
+      // HEAD istekleri hic yanit vermediyse (ornek: HEAD desteklenmiyorsa veya
+      // butce doldugu icin hic denenmediyse) dogrulanmamis ilk adaylari yine de sun.
       if (!out.length && !gotResponse) {
         for (var m = 0; m < metas.length && out.length < SUBS_MAX_COUNT; m++) {
           if (metas[m].candidates.length) out.push(buildSubtitle(metas[m].candidates[0], path));
