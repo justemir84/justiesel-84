@@ -136,7 +136,10 @@
       var list = (j && j.data && j.data.captions) || [];
       list.forEach(function (c) {
         if (c && c.url && out.length < MAX_SUBS) {
-          out.push({ url: c.url, lang: c.lanName || c.lan || "und" });
+          // Nuvio "language" (ve gorunen "name") bekler; eski istemciler icin "lang" da yazilir.
+          var code = c.lan || c.lanName || "und";
+          var label = c.lanName || c.lan || "und";
+          out.push({ url: c.url, language: code, name: label, lang: label });
         }
       });
       return out;
@@ -181,7 +184,7 @@
           var seenU = {};
           if (data) {
             (data.streams || []).forEach(function (x) {
-              // Sadece 1080p ve ustu cozunurlukler (720p ve alti elenir).
+              // 720p ve ustu cozunurlukler (480p ve alti elenir).
               if (x && x.url && !seenU[x.url] && qRank(qFromRes(x.resolutions)) >= 2) { seenU[x.url] = 1; usable.push(x); }
             });
             (data.hls || []).forEach(function (x) {
