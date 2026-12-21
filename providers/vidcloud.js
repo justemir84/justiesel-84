@@ -221,7 +221,10 @@
           if (!hit) { console.log(tag + " No streams"); return []; }
           var subs = [];
           (hit.data.subtitles || []).forEach(function (c) {
-            if (c && c.url) subs.push({ url: c.url, lang: subLang(c.lang || c.language) });
+            if (!c || !c.url) return;
+            var sl = subLang(c.lang || c.language);
+            // Nuvio "language" (ve gorunen "name") bekler; eski istemciler icin "lang" da yazilir.
+            subs.push({ url: c.url, language: sl, name: sl, lang: sl });
           });
           var subLangs = subs.map(function (s) { return s.lang; }).filter(function (v, i, a) { return a.indexOf(v) === i; }).join(",");
           var display = info.title + (info.year ? " (" + info.year + ")" : "");
