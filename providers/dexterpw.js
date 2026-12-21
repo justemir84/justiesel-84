@@ -11,6 +11,16 @@
   var M3U8_TIMEOUT = 8000;
   var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.167 Safari/537.36";
   var MEDIA_HEADERS = { "Referer": "https://dexter.pw/", "User-Agent": UA };
+  // Altyazi dosyalari Cloudflare arkasinda; UA + Referer olmadan 403/502 doner.
+  var SUB_HEADERS = { "Referer": "https://dexter.pw/", "User-Agent": UA };
+
+  // Altyazi listesi/ dogrulama ayarlari
+  var SUBS_LIST_TIMEOUT = 6000;
+  var SUBS_HEAD_TIMEOUT = 1800;   // calisan dosya ~250ms; takilan dosyayi uzun beklemeyiz
+  var SUBS_TOTAL_BUDGET = 4500;   // list + HEAD dogrulama icin toplam sure (ms)
+  var SUBS_HEAD_CONCURRENCY = 8;
+  var SUBS_MAX_HEAD_REQUESTS = 48;
+  var SUBS_MAX_COUNT = 32;
 
   function fetchWithTimeout(url, options, timeout) {
     // Bazi runtime'larda setTimeout olmayabilir; timeout'suz fetch'e dus.
@@ -83,6 +93,236 @@
       }
       console.log("[Dexter] API Fetch Error: " + err);
       return { sources: [], error: err.message };
+    });
+  }
+
+  function subtitlePath(mediaType, tmdbId, season, episode) {
+    if (tmdbId === undefined || tmdbId === null || tmdbId === "") return null;
+    var id = encodeURIComponent(String(tmdbId));
+    if (String(mediaType || "").toLowerCase() === "tv") {
+      if (season === undefined || season === null || season === "" ||
+          episode === undefined || episode === null || episode === "") return null;
+      return "tv/" + id + "/" + encodeURIComponent(String(season)) + "/" + encodeURIComponent(String(episode));
+    }
+    return "movie/" + id;
+  }
+
+  function num(v) {
+    var n = Number(v);
+    return isFinite(n) ? n : 0;
+  }
+
+  function subCompare(a, b) {
+    var af = (a.forced || a.machine) ? 1 : 0;
+    var bf = (b.forced || b.machine) ? 1 : 0;
+    if (af !== bf) return af - bf;
+    var ar = num(a.rank), br = num(b.rank);
+    if (ar !== br) return br - ar;
+    var ad = num(a.downloads), bd = num(b.downloads);
+    if (ad !== bd) return bd - ad;
+    return 0;
+  }
+
+  // OpenSubtitles dosyalarinin bir kismi 502 donebiliyor; once diger guvenilir
+  // kaynaklari (Subsource/Addic7ed) dene, sonra OpenSubtitles'a bak.
+  function diversifySubSources(sorted) {
+    var other = [], os = [];
+    sorted.forEach(function (f) {
+      if (/opensubtitles/i.test(String(f.source || ""))) os.push(f);
+      else other.push(f);
+    });
+    return other.concat(os);
+  }
+
+  function subtitleName(file) {
+    var parts = [];
+    if (file.source) parts.push(String(file.source));
+    var rel = String(file.release || "").replace(/[._]+/g, " ").replace(/\s+/g, " ").trim();
+    if (rel) parts.push(rel);
+    if (file.forced) parts.push("Forced");
+    if (file.machine) parts.push("Machine");
+    if (file.hi) parts.push("SDH");
+    var label = parts.join(" - ");
+    if (label.length > 64) label = label.substring(0, 61).replace(/\s+$/, "") + "...";
+    return label || "Dexter";
+  }
+
+  function buildSubtitle(file, path) {
+    var lang = String(file.lang || "und");
+    return {
+      url: BASE_URL + "/api/subs/file/" + path + "/" + encodeURIComponent(String(file.id)) + ".vtt",
+      language: lang,
+      lang: lang,
+      name: subtitleName(file),
+      headers: { "Referer": "https://dexter.pw/", "User-Agent": UA }
+    };
+  }
+
+  function headSubtitle(url) {
+    return fetchWithTimeout(url, {
+      method: "HEAD",
+      headers: {
+        "User-Agent": UA,
+        "Referer": "https://dexter.pw/"
+      }
+    }, SUBS_HEAD_TIMEOUT).then(function (res) {
+      return { responded: true, ok: !!(res && res.ok) };
+    }, function () {
+      return { responded: false, ok: false };
+    });
+  }
+
+  function buildSubtitlePlan(files) {
+    var groups = {}, langOrder = [];
+    files.forEach(function (f) {
+      if (!f || !f.id || !f.lang) return;
+      var lang = String(f.lang);
+      if (!groups[lang]) {
+        groups[lang] = [];
+        langOrder.push(lang);
+      }
+      groups[lang].push(f);
+    });
+
+    var metas = [];
+    langOrder.forEach(function (lang) {
+      var sorted = groups[lang].slice().sort(subCompare);
+      if (!sorted.length) return;
+      var lc = lang.toLowerCase();
+      var isPriority = (lc === "tr" || lc === "en");
+      var keep = lc === "tr" ? 4 : (lc === "en" ? 3 : 1);
+      var maxInspect = lc === "tr" ? 10 : (lc === "en" ? 8 : 3);
+      metas.push({
+        lang: lang,
+        priority: lc === "tr" ? 0 : (lc === "en" ? 1 : 2),
+        bestRank: num(sorted[0].rank),
+        candidates: diversifySubSources(sorted),
+        keep: keep,
+        maxInspect: maxInspect
+      });
+    });
+
+    metas.sort(function (a, b) {
+      if (a.priority !== b.priority) return a.priority - b.priority;
+      return b.bestRank - a.bestRank;
+    });
+    return metas;
+  }
+
+  function verifySubtitleCandidates(files, path, started) {
+    var metas = buildSubtitlePlan(files);
+    var states = [];
+    for (var si = 0; si < metas.length; si++) {
+      var m = metas[si];
+      states.push({
+        meta: m,
+        cands: m.candidates.slice(0, m.maxInspect),
+        next: 0,
+        kept: [],
+        pending: 0
+      });
+    }
+
+    var deadline = (started || Date.now()) + SUBS_TOTAL_BUDGET;
+    var active = 0, requests = 0, stopped = false, finished = false, gotResponse = false;
+
+    function keptCount() {
+      var n = 0;
+      for (var i = 0; i < states.length; i++) n += states[i].kept.length;
+      return n;
+    }
+
+    function pickState() {
+      for (var i = 0; i < states.length; i++) {
+        var s = states[i];
+        if (s.next < s.cands.length && (s.kept.length + s.pending) < s.meta.keep) return s;
+      }
+      return null;
+    }
+
+    return new Promise(function (resolve) {
+      function finishIfDone() {
+        if (finished) return;
+        if (active === 0 && (stopped || !pickState())) {
+          finished = true;
+          resolve();
+        }
+      }
+
+      function launch() {
+        if (finished) return;
+        while (active < SUBS_HEAD_CONCURRENCY) {
+          if (requests >= SUBS_MAX_HEAD_REQUESTS || Date.now() > deadline || keptCount() >= SUBS_MAX_COUNT) {
+            stopped = true;
+            break;
+          }
+          var st = pickState();
+          if (!st) break;
+          var file = st.cands[st.next++];
+          st.pending++;
+          active++;
+          requests++;
+          var subUrl = BASE_URL + "/api/subs/file/" + path + "/" + encodeURIComponent(String(file.id)) + ".vtt";
+          headSubtitle(subUrl).then(function (state, f, res) {
+            active--;
+            state.pending = Math.max(0, state.pending - 1);
+            if (res.responded) gotResponse = true;
+            if (res.ok && state.kept.length < state.meta.keep && keptCount() < SUBS_MAX_COUNT) {
+              state.kept.push(f);
+            }
+            launch();
+            finishIfDone();
+          }.bind(null, st, file));
+        }
+        finishIfDone();
+      }
+      launch();
+    }).then(function () {
+      var out = [];
+      for (var i = 0; i < states.length && out.length < SUBS_MAX_COUNT; i++) {
+        var ranked = states[i].kept.slice().sort(subCompare);
+        for (var j = 0; j < ranked.length && out.length < SUBS_MAX_COUNT; j++) {
+          out.push(buildSubtitle(ranked[j], path));
+        }
+      }
+      // HEAD istekleri hic yanit vermediyse (ornek: HEAD desteklenmiyorsa) dogrulanmamis
+      // ilk adaylari yine de sun; aksi halde olu linkleri gostermeyelim.
+      if (!out.length && !gotResponse) {
+        for (var m = 0; m < metas.length && out.length < SUBS_MAX_COUNT; m++) {
+          if (metas[m].candidates.length) out.push(buildSubtitle(metas[m].candidates[0], path));
+        }
+      }
+      return out;
+    });
+  }
+
+  function fetchTitleSubtitles(mediaType, tmdbId, season, episode) {
+    var path = subtitlePath(mediaType, tmdbId, season, episode);
+    if (!path) return Promise.resolve([]);
+    var started = Date.now();
+    var listUrl = BASE_URL + "/api/subs/list/" + path;
+    return fetchWithTimeout(listUrl, {
+      headers: {
+        "User-Agent": UA,
+        "Accept": "application/json",
+        "Referer": "https://dexter.pw/"
+      }
+    }, SUBS_LIST_TIMEOUT).then(function (res) {
+      if (!res || !res.ok) {
+        console.log("[Dexter] Subtitle list HTTP " + (res ? res.status : "?"));
+        return null;
+      }
+      return res.json();
+    }).then(function (json) {
+      var files = json && Array.isArray(json.files) ? json.files : [];
+      if (!files.length) return [];
+      return verifySubtitleCandidates(files, path, started);
+    }).catch(function (err) {
+      console.log("[Dexter] Subtitle list error: " + (err && err.message ? err.message : err));
+      return [];
+    }).then(function (subs) {
+      console.log("[Dexter] Subtitles attached: " + (subs ? subs.length : 0));
+      return subs || [];
     });
   }
 
@@ -169,7 +409,7 @@
     return height + "p";
   }
 
-  function extractStreams(details) {
+  function extractStreams(details, extraSubtitles) {
     if (!details || !Array.isArray(details.sources) || details.sources.length === 0) {
       return Promise.resolve([]);
     }
@@ -179,17 +419,39 @@
     var showTitle = show && (show.title || show.name);
     var title = (episodeTitle && showTitle) ? showTitle + " - " + episodeTitle : (episodeTitle || showTitle || details.title || "Video");
 
-    var subtitles = [];
+    var subtitles = [], seenSub = {};
     var rawSubs = details.subtitles || details.tracks || [];
     if (Array.isArray(rawSubs)) {
       rawSubs.forEach(function (sub) {
         if (sub && typeof sub.url === "string") {
           var subUrl = makeAbsoluteUrl(sub.url);
-          if (subUrl) subtitles.push({ url: subUrl, lang: sub.lang || sub.label || "Turkish" });
+          var subLang = sub.lang || sub.language || sub.label || "und";
+          if (subUrl && !seenSub[subUrl]) {
+            seenSub[subUrl] = true;
+            subtitles.push({
+              url: subUrl,
+              language: subLang,
+              lang: subLang,
+              name: sub.label || sub.name || subLang,
+              headers: sub.headers
+            });
+          }
         }
       });
     }
-    var subLangs = subtitles.map(function (s) { return s.lang; }).filter(function (v, i, a) { return v && a.indexOf(v) === i; }).join(",");
+    if (Array.isArray(extraSubtitles)) {
+      extraSubtitles.forEach(function (sub) {
+        if (!sub || typeof sub.url !== "string" || seenSub[sub.url]) return;
+        seenSub[sub.url] = true;
+        subtitles.push(sub);
+      });
+    }
+    var subLangList = [];
+    subtitles.forEach(function (s) {
+      var l = s.language || s.lang;
+      if (l && subLangList.indexOf(l) === -1) subLangList.push(l);
+    });
+    var subLangs = subLangList.slice(0, 6).join(",") + (subLangList.length > 6 ? ",+" + (subLangList.length - 6) : "");
 
     var streams = [];
     var chain = Promise.resolve();
@@ -342,12 +604,15 @@
 
   function getStreams(tmdbId, mediaType, season, episode) {
     console.log("[Dexter] Fetching " + mediaType + " " + tmdbId + (season ? " S" + season + (episode ? "E" + episode : "") : ""));
+    var subsPromise = fetchTitleSubtitles(mediaType, tmdbId, season, episode);
     return fetchDetails(tmdbId, mediaType, season, episode).then(function (details) {
       if (!details || details.playable === false || !Array.isArray(details.sources) || details.sources.length === 0) {
         console.log("[Dexter] No sources available");
         return [];
       }
-      return extractStreams(details);
+      return subsPromise.then(function (subs) {
+        return extractStreams(details, subs);
+      });
     }).catch(function (err) {
       console.log("[Dexter] getStreams error: " + err.message);
       return [];
