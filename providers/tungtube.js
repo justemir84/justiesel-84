@@ -1,22 +1,3 @@
-/**
- * tungtube - TungTube provider for Nuvio (media.tung.download)
- * Flow: TMDB -> /api/streams (indexer + cache list) -> /api/play -> direct MP4/MKV
- *       on v.tung.download, plus /api/title (IMDb id) -> /api/subs/search -> VTT.
- *
- * Site behaviour: /api/play serves an item directly when it is in the server's
- * prepared set, otherwise it races the prepared files of that title and can answer
- * with a lower quality than the one requested. A raced answer carries `raced`
- * (the winning torrent's info_hash), so the actual item/quality is resolved from
- * that hash first, the file name second. The returned file is verified against
- * the requested title/year (from /api/title) and SxxExx; a known mismatch is
- * retried on the same candidate (stale answers converge), then discarded.
- * Quality buckets (4K / 1440p / 1080p) are resolved separately so every
- * resolution >=1080p gets its own link when the server actually serves
- * distinct files; raced answers are filed under their real quality, identical
- * files are deduped, and a single lower-quality fallback is kept otherwise.
- *
- * Hermes-safe: Promise chains only, no async/await, no generators, no deps.
- */
 (function () {
   "use strict";
 
@@ -38,8 +19,15 @@
   var BUCKET_SWITCH_MS = 20000;  // do not start another bucket after this elapsed time
   var FALLBACK_ATTEMPTS = 4;     // candidates tried for the single <1080p fallback
   var PROBE_TIMEOUT = 5000;      // Range probe of the final file URL
+  /* TV runtimes without timers (zevran IS_TV pattern): degrade to plain
+     sequential fetches instead of assuming setTimeout exists. */
+  var HAS_TIMER = typeof setTimeout !== "undefined";
+  var IS_TV_RUNTIME = typeof setTimeout === "undefined" && typeof TextEncoder === "undefined" && typeof crypto === "undefined";
 
   function fetchTimeout(url, options, timeout) {
+    if (!HAS_TIMER) {
+      return Promise.resolve().then(function () { return fetch(url, options || {}); });
+    }
     timeout = timeout || TIMEOUT;
     var timer = null;
     var p = new Promise(function (_, reject) {
@@ -55,7 +43,17 @@
   }
 
   function wait(ms) {
+    if (!HAS_TIMER) return Promise.resolve();
     return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  /* Invisible unicode sort tag (zevran pattern): keeps the intended stream
+     order if the host re-sorts by name/quality. Skipped on TV runtime TV. */
+  function buildSortTag(index) {
+    var bits = index.toString(2), tag = "", i;
+    while (bits.length < 20) bits = "0" + bits;
+    for (i = 0; i < bits.length; i++) tag += bits.charAt(i) === "1" ? "\uFEFF" : "\u200B";
+    return tag;
   }
 
   function getJson(url, timeout) {
@@ -121,9 +119,8 @@
   }
 
   function isTvType(mediaType) {
-    return String(mediaType || "").toLowerCase() === "tv" ||
-      String(mediaType || "").toLowerCase() === "series" ||
-      String(mediaType || "").toLowerCase() === "show";
+    var t = String(mediaType || "").toLowerCase().trim();
+    return t === "tv" || t === "series" || t === "show" || t === "other";
   }
 
   function pad2(n) { n = Number(n) || 1; return n < 10 ? "0" + n : String(n); }
@@ -132,6 +129,7 @@
     var out = (info && info.title) || ("TMDB " + ctx.tmdbId);
     if (info && info.year) out += " (" + info.year + ")";
     if (ctx.isTv) out += " S" + pad2(ctx.season) + "E" + pad2(ctx.episode);
+    if (ctx.isTv && ctx.episodeName) out += " - " + ctx.episodeName;
     return out;
   }
 
@@ -286,10 +284,12 @@
      prepared/browser, source tier, score, seeders. /api/play may race and hand
      back a lower quality than the item asked for, so per-quality buckets hold
      more than one candidate (see resolveBuckets). */
-  function pickCandidates(items, ctx) {
+  function pickCandidates(items, ctx, allowUncached) {
     var list = (items || []).filter(function (x) {
-      return x && x.info_hash && x.magnet && (x.cached === true || x.owned === true);
+      return x && x.info_hash && x.magnet &&
+        (allowUncached || x.cached === true || x.owned === true);
     });
+    list.forEach(function (x, i) { x._ord = i; });
     function rankOf(x) { return qRank(qFromText(x.quality) || qFromText(x.title)); }
     list.sort(function (a, b) {
       var d = rankOf(b) - rankOf(a);
@@ -306,8 +306,12 @@
       if (d) return d;
       d = (Number(b.score) || 0) - (Number(a.score) || 0);
       if (d) return d;
-      return (Number(b.seeders) || 0) - (Number(a.seeders) || 0);
+      d = (Number(b.seeders) || 0) - (Number(a.seeders) || 0);
+      if (d) return d;
+      /* server list order as final tiebreak: the site's own ranking signal */
+      return (a._ord || 0) - (b._ord || 0);
     });
+    list.forEach(function (x) { delete x._ord; });
     return list;
   }
   function groupBuckets(cands) {
@@ -438,6 +442,8 @@
     return {
       res: res, item: item, winner: eff.winner || null,
       rank: eff.rank, ambiguous: eff.ambiguous, level: level,
+      sizeBytes: Number(res.size) || Number(item && item.size) ||
+        Number(eff.winner && eff.winner.size) || 0,
       key: fileDedupeKey(res)
     };
   }
@@ -515,10 +521,16 @@
       byKey[hit.key] = hit;
       if (hit.rank >= 3 && hit.level >= 1) {
         var cur = bestByRank[hit.rank];
-        if (!cur || hit.level > cur.level) bestByRank[hit.rank] = hit;
+        /* same level/rank: prefer the larger file (higher bitrate) */
+        if (!cur || hit.level > cur.level ||
+            (hit.level === cur.level && (hit.sizeBytes || 0) > (cur.sizeBytes || 0))) {
+          bestByRank[hit.rank] = hit;
+        }
       }
       if (!fallback || fallback.key === hit.key || hit.level > fallback.level ||
-          (hit.level === fallback.level && hit.rank > fallback.rank)) {
+          (hit.level === fallback.level && hit.rank > fallback.rank) ||
+          (hit.level === fallback.level && hit.rank === fallback.rank &&
+           (hit.sizeBytes || 0) > (fallback.sizeBytes || 0))) {
         fallback = hit;
       }
     }
@@ -716,7 +728,7 @@
         if (timer) clearTimeout(timer);
         resolve(results.filter(function (x) { return !!x; }));
       }
-      if (deadline) {
+      if (deadline && HAS_TIMER) {
         timer = setTimeout(finish, Math.max(500, deadline - Date.now()));
       }
       function launch() {
@@ -769,7 +781,29 @@
     if (/hdr10(?:plus|\+)|\bhdr10p\b/i.test(s)) return "HDR10+";
     if (/\bhdr10\b/i.test(s)) return "HDR10";
     if (/\bhdr\b/i.test(s)) return "HDR";
+    if (/\bsdr\b/i.test(s)) return "SDR";
     return "";
+  }
+
+  /* Release-name audio languages (zevran list + Turkish): drives the
+     Dual/Multi Audio tag only; unknown tags never invent a language. */
+  var RELEASE_LANGS = [
+    ["english|eng", "English"], ["turkish|tur", "Turkish"], ["hindi", "Hindi"],
+    ["tamil", "Tamil"], ["telugu", "Telugu"], ["malayalam", "Malayalam"],
+    ["kannada", "Kannada"], ["bengali|bangla", "Bengali"], ["punjabi", "Punjabi"],
+    ["marathi", "Marathi"], ["spanish|espanol", "Spanish"], ["french", "French"],
+    ["german", "German"], ["italian", "Italian"], ["portuguese", "Portuguese"],
+    ["russian", "Russian"], ["arabic", "Arabic"]
+  ];
+  function releaseLanguages(text) {
+    var s = String(text || "").toLowerCase(), out = [], i;
+    for (i = 0; i < RELEASE_LANGS.length; i++) {
+      if (new RegExp("\\b(?:" + RELEASE_LANGS[i][0] + ")\\b").test(s)) out.push(RELEASE_LANGS[i][1]);
+    }
+    return out;
+  }
+  function detectImax(text) {
+    return /\bimax\b/i.test(String(text || "")) ? "IMAX" : "";
   }
 
   function channelsOf(text) {
@@ -851,6 +885,15 @@
     }
     return 0;
   }
+  function episodeName(seasonJson, episode) {
+    var list = (seasonJson && seasonJson.episodes) || [];
+    for (var i = 0; i < list.length; i++) {
+      if (Number(list[i].number) === Number(episode)) {
+        return String(list[i].name || list[i].title || "");
+      }
+    }
+    return "";
+  }
 
   /* Subtitle probes are cached across quality streams of the same title:
      the search-based tracks are identical, only torrent subs differ. */
@@ -867,7 +910,8 @@
      source/size) comes from the ACTUAL served torrent (the raced winner)
      first, never from the candidate that was merely asked for. */
   function finalize(res, item, ctx, info, actualItem) {
-    var url = res.url;
+    var url = String(res.url || "");
+    if (url && url.indexOf("http") !== 0) url = BASE + (url.charAt(0) === "/" ? "" : "/") + url;
     var file = res.file || String(url).split("/").pop() || "video";
     var effItem = actualItem || item;
     var eff = effectiveRank(item, res, ctx);
@@ -889,6 +933,11 @@
     if (audio) meta.push(audio);
     var hdr = detectHdr(file + " " + (effItem.title || ""));
     if (hdr) meta.push(hdr);
+    var langs = releaseLanguages(file + " " + (effItem.title || ""));
+    if (langs.length > 2) meta.push("Multi Audio");
+    else if (langs.length === 2) meta.push("Dual Audio");
+    var imax = detectImax(file + " " + (effItem.title || ""));
+    if (imax) meta.push(imax);
     var source = pickSource(file) || pickSource(effItem.source || effItem.title);
     if (source) meta.push(source);
 
@@ -900,6 +949,7 @@
       size: sizeH,
       provider: "tungtube",
       type: isMp4 ? "mp4" : "mkv",
+      headers: { "User-Agent": UA, "Referer": BASE + "/" },
       subtitles: []
     };
 
@@ -947,6 +997,30 @@
     return isNaN(n) || n < 0 ? fallback : n;
   }
 
+  /* TMDB fallback info, used ONLY when the site's /api/title answers nothing:
+     title/year/runtime for matching and bitrate, imdb_id for subtitle search.
+     The site endpoint stays primary (richer, and no external dependency). */
+  function tmdbFallback(ctx) {
+    var key = (typeof TMDB_API_KEY !== "undefined" && TMDB_API_KEY) ||
+      "307b7b8ef035c6aa336900aef4e203bd";
+    var url = "https://api.themoviedb.org/3/" + (ctx.isTv ? "tv" : "movie") + "/" +
+      ctx.tmdbId + "?api_key=" + key + "&append_to_response=external_ids";
+    return getJson(url, 6000).then(function (d) {
+      if (!d) return null;
+      return {
+        title: d.title || d.name || "",
+        original_title: d.original_title || d.original_name || d.title || d.name || "",
+        year: String(d.release_date || d.first_air_date || "").split("-")[0] || "",
+        release_date: d.release_date || d.first_air_date || "",
+        imdb_id: (d.external_ids && d.external_ids.imdb_id) || d.imdb_id || null,
+        runtime: ctx.isTv
+          ? ((d.episode_run_time && d.episode_run_time[0]) ||
+             (d.last_episode_to_air && d.last_episode_to_air.runtime) || 0)
+          : (d.runtime || 0)
+      };
+    }, function () { return null; }).catch(function () { return null; });
+  }
+
   function getStreams(tmdbId, mediaType, season, episode) {
     var ctx = {
       tag: "[TungTube]",
@@ -970,7 +1044,10 @@
     var seasonP = ctx.isTv
       ? getJson(BASE + "/api/season/" + ctx.tmdbId + "/" + ctx.season, 8000)
       : Promise.resolve(null);
-    var metaP = Promise.all([infoP, seasonP]);
+    var metaP = Promise.all([infoP, seasonP]).then(function (arr) {
+      if (arr[0]) return arr;
+      return tmdbFallback(ctx).then(function (fb) { return [fb || null, arr[1]]; });
+    });
 
     function fetchList(retry) {
       return getJson(listUrl, STREAMS_TIMEOUT).then(function (list) {
@@ -987,7 +1064,18 @@
         return [];
       }
       var cands = pickCandidates(list.items, ctx);
-      if (!cands.length) {
+      /* Uncached items ride at the END of the pool: tried (with /api/play
+         polling) only when cached candidates yield nothing playable. */
+      var seenHash = {};
+      cands.forEach(function (x) { seenHash[x.info_hash] = 1; });
+      var uncached = pickCandidates(list.items, ctx, true).filter(function (x) {
+        return !seenHash[x.info_hash];
+      }).slice(0, cands.length ? 4 : 3);
+      if (!cands.length && uncached.length) {
+        console.log(ctx.tag + " " + list.items.length + " items, none cached; trying uncached on demand");
+      }
+      /* cands stays cached-only; uncached runs as a second stage below */
+      if (!cands.length && !uncached.length) {
         console.log(ctx.tag + " " + list.items.length + " items, none cached");
         return [];
       }
@@ -1000,10 +1088,11 @@
         ctx.byHash = {};
         list.items.forEach(function (x) { if (x && x.info_hash) ctx.byHash[x.info_hash] = x; });
         ctx.runtime = ctx.isTv
-          ? seasonRuntime(season, ctx.episode)
+          ? (seasonRuntime(season, ctx.episode) || Number(info && info.runtime) || 0)
           : Number(info && info.runtime) || 0;
+        ctx.episodeName = ctx.isTv ? episodeName(season, ctx.episode) : "";
         var deadline = started + PLAY_DEADLINE;
-        return resolveBuckets(cands, ctx, deadline, started).then(function (sel) {
+        function finish(sel) {
           var hits = sel.hits || [];
           if (!hits.length) { console.log(ctx.tag + " No playable version"); return []; }
           return finalizeHits(hits, ctx, info).then(function (streams) {
@@ -1015,10 +1104,26 @@
             }
             return streams;
           });
+        }
+        return resolveBuckets(cands, ctx, deadline, started).then(function (sel) {
+          if ((sel.hits || []).length || !uncached.length || Date.now() > deadline) {
+            return finish(sel);
+          }
+          console.log(ctx.tag + " Cached pool empty, trying uncached on demand");
+          return resolveBuckets(uncached, ctx, deadline, started).then(function (sel2) {
+            return finish((sel2.hits || []).length ? sel2 : sel);
+          });
         });
       });
     }).then(function (out) {
       out = (out || []).filter(function (s) { return !!s.url; });
+      if (!(IS_TV_RUNTIME && ctx.isTv)) {
+        out.forEach(function (s, i) {
+          var tag = buildSortTag(i);
+          s.name = tag + s.name;
+          s.title = tag + s.title;
+        });
+      }
       console.log(ctx.tag + " Found " + out.length + " streams");
       return out;
     }).catch(function (err) {
@@ -1057,7 +1162,11 @@
       bitrateMbps: bitrateMbps,
       seasonRuntime: seasonRuntime,
       displayName: displayName,
-      isTvType: isTvType
+      isTvType: isTvType,
+      buildSortTag: buildSortTag,
+      releaseLanguages: releaseLanguages,
+      detectImax: detectImax,
+      episodeName: episodeName
     }
   };
 
