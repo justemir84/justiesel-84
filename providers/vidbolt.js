@@ -1,27 +1,3 @@
-/**
- * vidbolt - VidBolt (vidbolt.xyz) saglayicisi - Nuvio
- * Akis (site yenilendi): once resmi player sayfasi
- *   (/movie/{tmdbId} veya /tv/{tmdbId}/{season}/{episode}) iframe baglaminda
- *   (Sec-Fetch-Dest: iframe) cekilir; sayfadaki pencere degiskeni
- *   __vbTok bir kerelik degil, kisa omurlu oturum token'idir. Sonra
- *   /api/resolve?type={movie|tv}&id=..[&season=..&episode=..][&prefer=<sunucu>]
- *   JSON istekleri x-vb-token basligiyla (ayni token tum sunucu isteklerinde
- *   yeniden kullanilabilir) ve Sec-Fetch-* (cors/same-origin) basliklariyla
- *   atilir. Sec-Fetch basliklari olmadan Cloudflare /api/resolve'a 403
- *   donuyor; token olmadan da istekler 429'a (hiz siniri) takiliyor.
- *   -> stream.sources[] -> HLS master (1080p/720p/480p + coklu ses + altyazi)
- *   -> medya istekleri Referer: https://vidbolt.xyz/ ile cekilir.
- * Sunucular: orion (img.rousav.tech), quantum/vega/dracula (proxy.vidbolt.xyz),
- *   callisto (macdn MP4), luna (stream.vidbolt.xyz), stray (stray.vidbolt.xyz).
- *   Tum sunucular paralel denenir; sonuclar tek listede birlestirilir
- *   (bos/erisilemez sunucu varsa digerleri yine gorunur). Sayfadan token
- *   alinamazsa resolve'lar tokensiz (yalniz Sec-Fetch ile) denenir.
- * Kaynak dili: callisto kaynaklari "language" alanini doner; orion tek master
- *   icinde EXT-X-MEDIA ile coklu ses/altyazi tasir, gercek dil listesi baslığa
- *   yazilir. Orijinal/Ingilizce kaynak kosulsuz ilk sirada gosterilir; "mirror"
- *   etiketi yerine dil adi yazilir.
- * Hermes-safe: Promise chains only, no deps.
- */
 (function () {
   "use strict";
 
@@ -37,7 +13,10 @@
   // Bos dizi = filtre yok.
   var HIDE_LANGS = ["tamil", "hindi", "arabic", "kannada", "malayalam", "indonesian", "indonesia", "portuguese", "portugues", "português", "kurdish", "kurd", "telugu", "russian", "русский", "rus"];
 
+  var HAS_TIMER = typeof setTimeout !== "undefined";
+
   function fetchTimeout(url, options, timeout) {
+    if (!HAS_TIMER) return Promise.resolve().then(function () { return fetch(url, options || {}); });
     timeout = timeout || TIMEOUT;
     var timer = null;
     var p = new Promise(function (_, reject) {
@@ -121,7 +100,8 @@
       var nm = m[2].match(/NAME="([^"]+)"/);
       if (!nm) continue;
       var arr = m[1] === "AUDIO" ? out.audio : out.subs;
-      if (arr.indexOf(nm[1]) === -1) arr.push(nm[1]);
+      var clean = cleanLang(nm[1]);
+      if (clean && arr.indexOf(clean) === -1) arr.push(clean);
     }
     return out;
   }
@@ -156,6 +136,57 @@
     return 1;
   }
 
+  function isTurkishName(s) {
+    return /turkish|t[üu]rk[çc]e|\btur\b|\btr\b/i.test(String(s || ""));
+  }
+
+  /* Turkish dub present: in the HLS audio track names or the source language.
+     Drives the "TR Dublaj" badge in the stream name (the ses: list in the
+     title alone is easy to miss). */
+  function hasTurkishDub(en) {
+    if (isTurkishName(en.lang)) return true;
+    return (en.audio || []).some(function (a) { return isTurkishName(a); });
+  }
+
+  /* Auto kaynaklarin gercek tavan cozunurlugu: payload'daki qualities dizisi
+     ve inline master'daki RESOLUTION degerlerinden en yuksegini alir.
+     Etiket canonical yazilir (2160p/1440p/1080p/720p/480p). */
+  function resHeightFromLabel(v) {
+    var s = String(v || "").toLowerCase();
+    if (/2160|4k|uhd/.test(s)) return 2160;
+    if (/1440|2k/.test(s)) return 1440;
+    if (/1080|fhd/.test(s)) return 1080;
+    if (/720/.test(s)) return 720;
+    if (/480/.test(s)) return 480;
+    if (/360/.test(s)) return 360;
+    return 0;
+  }
+  function maxResolutionLabel(src) {
+    var best = 0, m, i;
+    var re = /RESOLUTION=\d+x(\d+)/g;
+    var master = String((src && src.master) || "");
+    while ((m = re.exec(master)) !== null) {
+      var h = Number(m[1]) || 0;
+      if (h > best) best = h;
+    }
+    var qs = (src && src.qualities) || [];
+    for (i = 0; i < qs.length; i++) {
+      var hh = resHeightFromLabel(qs[i]);
+      if (hh > best) best = hh;
+    }
+    if (!best) return "";
+    if (best >= 2000) return "2160p";
+    if (best >= 1350) return "1440p";
+    if (best >= 1000) return "1080p";
+    if (best >= 700) return "720p";
+    if (best >= 400) return "480p";
+    return best + "p";
+  }
+  function effRankOf(en) {
+    if (/^auto$/i.test(String(en.q || "")) && en.maxRes) return qRank(en.maxRes);
+    return qRank(en.q);
+  }
+
   function tmdbLookup(tmdbId, isTv) {
     var path = isTv ? "/tv/" : "/movie/";
     return fetchTimeout("https://api.themoviedb.org/3" + path + tmdbId + "?api_key=" + TMDB_KEY + "&language=en-US", {
@@ -165,9 +196,13 @@
 
   function getStreams(tmdbId, mediaType, season, episode) {
     var tag = "[vidbolt]";
-    var isTv = mediaType === "tv";
-    var s = season || 1;
-    var e = episode || 1;
+    var mt = String(mediaType || "").toLowerCase().trim();
+    var isTv = mt === "tv" || mt === "series" || mt === "show" || mt === "other";
+    /* season/episode 0 are real values (specials); only missing/invalid -> 1 */
+    var s = (season === null || typeof season === "undefined" || season === "") ? 1 : Number(season);
+    var e = (episode === null || typeof episode === "undefined" || episode === "") ? 1 : Number(episode);
+    if (isNaN(s) || s < 0) s = 1;
+    if (isNaN(e) || e < 0) e = 1;
     var qs = "type=" + (isTv ? "tv" : "movie") + "&id=" + tmdbId + (isTv ? "&season=" + s + "&episode=" + e : "");
     var display = "";
 
@@ -178,8 +213,8 @@
     return fetchToken(isTv, tmdbId, s, e).then(function (tok) {
       var tasks = [resolve(qs, tok)].concat(PREFERS.map(function (p) { return resolve(qs + "&prefer=" + p, tok); }));
       tasks.push(tmdbP);
-      return pAll(tasks);
-    }).then(function (results) {
+      return pAll(tasks).then(function (res) { res._vidboltTok = tok; return res; });
+    }).then(function handleResults(results) {
       var info = (results[results.length - 1] && results[results.length - 1].ok) ? results[results.length - 1].v : null;
       if (info) {
         display = info.title || info.name || "";
@@ -207,6 +242,32 @@
         });
       }
 
+      /* Paralel istekler bazen 429'a takilir: Orion/Stray ilk turda hic
+         gelmediyse bir kez sirayla yeniden dene (ikinci gecis tek seferlik). */
+      if (!results._vidboltRetried) {
+        var missingSrv = ["orion", "stray"].filter(function (srv) {
+          return !collected.some(function (x) {
+            return String(x._server || "").toLowerCase() === srv;
+          });
+        });
+        if (missingSrv.length) {
+          results._vidboltRetried = true;
+          console.log(tag + " Eksik sunucular tek tek tekrar deneniyor: " + missingSrv.join(","));
+          return missingSrv.reduce(function (chain, srv) {
+            return chain.then(function () {
+              return resolve(qs + "&prefer=" + srv, results._vidboltTok || "").then(function (v) {
+                if (v && v.stream && !v.stream.server) v.stream.server = srv;
+                results.splice(results.length - 1, 0, { ok: !!v, v: v });
+                return true;
+              }, function () {
+                results.splice(results.length - 1, 0, { ok: false, v: null });
+                return true;
+              });
+            });
+          }, Promise.resolve()).then(function () { return handleResults(results); });
+        }
+      }
+
       if (!collected.length) return [];
 
       var entries = collected.map(function (x, i) {
@@ -216,7 +277,7 @@
         var mi = mediaInfoFromMaster(x.master || "");
         if (!lang && mi.audio.length === 1) lang = mi.audio[0];
         if (!lang && mi.audio.length > 1) lang = "Multi";
-        return { x: x, i: i, q: q, kind: kind, lang: lang, audio: mi.audio, subs: mi.subs, server: x._server };
+        return { x: x, i: i, q: q, kind: kind, lang: lang, audio: mi.audio, subs: mi.subs, server: x._server, maxRes: maxResolutionLabel(x) };
       });
 
       // Gizlenecek diller: tek dilli linklerden HIDE_LANGS listesindekileri cikar.
@@ -229,31 +290,64 @@
       // Sadece 1080p ve ustu (Auto korunur; 480/720 elenir). Tum kaynaklar
       // dusuk kaliteliyse hic yok yerine en iyileri gosterilir.
       var highEntries = entries.filter(function (en) {
-        return /^auto$/i.test(String(en.q || "")) || qRank(en.q) >= 3;
+        if (qRank(en.q) >= 3) return true;
+        /* Auto: tavan cozunurluk biliniyorsa ona gore degerlendir */
+        if (/^auto$/i.test(String(en.q || ""))) return !en.maxRes || qRank(en.maxRes) >= 3;
+        return false;
       });
       if (highEntries.length) entries = highEntries;
 
       // Orijinal/Ingilizce kaynak kosulsuz ilk sirada (kaliteden bagimsiz);
       // sonra kalite, sonra kaynak sirasi. Ilk satir her zaman orijinal olsun.
-      entries.sort(function (a, b) {
+      function entryCmp(a, b) {
         var ea = englishRank(a);
         var eb = englishRank(b);
         if (ea !== eb) return ea - eb;
-        var d = qRank(b.q) - qRank(a.q);
+        var d = effRankOf(b) - effRankOf(a);
         if (d) return d;
         return a.i - b.i;
+      }
+      entries.sort(entryCmp);
+
+      /* Orion her zaman listede olmali (coklu ses/dublaj icerigi orada) ve
+         Stray de 4K icin garanti slot almali: ikisi de yoksa MAX_STREAMS
+         kesimi/dupe kaynaklar bunlari disarida birakabiliyordu. */
+      function bestForServer(srv, byQuality) {
+        var pool = entries.filter(function (en) {
+          return String(en.server || "").toLowerCase() === srv;
+        });
+        if (!pool.length) return null;
+        pool.sort(byQuality ? function (a, b) {
+          var d = effRankOf(b) - effRankOf(a);
+          if (d) return d;
+          return a.i - b.i;
+        } : entryCmp);
+        return pool[0];
+      }
+      var picked = [];
+      [bestForServer("orion", false), bestForServer("stray", true)].forEach(function (en) {
+        if (en && picked.indexOf(en) === -1) picked.push(en);
       });
+      for (var pi = 0; pi < entries.length && picked.length < MAX_STREAMS; pi++) {
+        if (picked.indexOf(entries[pi]) === -1) picked.push(entries[pi]);
+      }
+      picked.sort(entryCmp);
 
       var seenNames = {};
-      var out = entries.slice(0, MAX_STREAMS).map(function (en) {
-        var label = en.q === "Auto" ? "Auto" : en.q;
+      var out = picked.map(function (en) {
+        var label = /^auto$/i.test(String(en.q || ""))
+          ? "Auto" + (en.maxRes ? " (" + en.maxRes + ")" : "")
+          : en.q;
         var srvName = en.server ? (en.server.charAt(0).toUpperCase() + en.server.slice(1)) : "";
-        var name = "VidBolt - " + (srvName ? srvName + " " : "") + (en.lang ? en.lang + " " : "") + label;
+        var trDub = hasTurkishDub(en);
+        var name = "VidBolt - " + (srvName ? srvName + " " : "") + (en.lang ? en.lang + " " : "") +
+          (trDub ? "TR Dublaj " : "") + label;
         if (seenNames[name]) { seenNames[name]++; name = name + " (" + seenNames[name] + ")"; }
         else seenNames[name] = 1;
         var dispAudio = (en.audio || []).filter(function (a) { return !isHiddenLang(a); });
         var dispSubs = (en.subs || []).filter(function (s) { return !isHiddenLang(s); });
         var meta = [];
+        if (trDub) meta.push("Türkçe dublaj var");
         if (dispAudio.length > 1) meta.push("ses: " + dispAudio.join(", "));
         else if (dispAudio.length === 1 && en.lang !== dispAudio[0]) meta.push("ses: " + dispAudio.join(", "));
         if (dispSubs.length) meta.push("altyazi: " + dispSubs.join(", "));
