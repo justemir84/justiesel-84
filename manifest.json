@@ -1,6 +1,6 @@
 {
   "name": "Justelemir",
-  "version": "2.6.1",
+  "version": "2.6.3",
   "description": "Dexter.pw, KMMovies, YTS, VidCloud, NetMirror, PopWatch, Vidlove, VidRift, VidBolt, ThugTV, 123Movies, VixSrc, VidRock, 4KHDHub, 4KHD Club, MoviesDrive, UHDMovies, FrameX TV, TungTube, Koddo sağlayıcıları",
   "scrapers": [
     {
@@ -356,7 +356,7 @@
     {
       "id": "framextv",
       "name": "FrameX TV",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "description": "FrameX TV API; direct kaynaklar önce, düşük çözünürlükler filtreli, codec/bitrate/boyut zenginleştirme, çok dilli VTT altyazı",
       "filename": "providers/framextv.js",
       "supportedTypes": [
