@@ -1,6 +1,11 @@
 /**
- * framextv - FrameX TV provider for Nuvio (framextv.cc)
+ * framextv - FrameX TV provider for Nuvio (framextv.app)
  * Flow: FrameX API providers list -> /api/stream (per provider) -> sources (mp4/hls) + VTT subtitles
+ *
+ * Not: API, Referer framextv.app iken gercek kaynaklari donuyor; eski
+ * framextv.cc referer'i ile her provider "unavailable" bumper videosu
+ * (edge2.framextv.app/bumper.m3u8) donduruyor. Bu yuzden SITE guncel
+ * domain olmali ve bumper kaynaklari savunma amacli elenir.
  *
  * Aggregates every available FrameX provider into one stream list.
  * Hermes-safe: Promise chains only, no async/await, no generators, no deps.
@@ -8,8 +13,8 @@
 (function () {
   "use strict";
 
-  var API = "https://api.framextv.cc";
-  var SITE = "https://framextv.cc";
+  var API = "https://api.framextv.app";
+  var SITE = "https://framextv.app";
   var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
   var TMDB_KEY = "90b2cae8d7161e8ba0f3836240d7d352";
   var TIMEOUT = 12000;
@@ -233,9 +238,10 @@
       var key = s.url;
       if (seen[key]) return;
       seen[key] = true;
-      var code = s.language || s.lang || "";
+      var code = String(s.language || s.lang || "").toLowerCase();
       var label = cleanSubLabel(s.label, code);
-      subs.push({ url: s.url, lang: label });
+      // Nuvio "language" (ve gorunen "name") bekler; eski istemciler icin "lang" da yazilir.
+      subs.push({ url: s.url, language: code || label, name: label, lang: label });
     });
     return subs;
   }
@@ -288,6 +294,8 @@
           var out = [];
           r.sources.forEach(function (src) {
             if (!src || !src.url) return;
+            // "unavailable" bumper videosu gercek yayin degildir.
+            if (/bumper\.m3u8/i.test(String(src.url))) return;
             var type = String(src.type || "").toLowerCase();
             var isHls = type === "hls" || /\.m3u8(\?|$)/i.test(src.url);
             var q = normQuality(src.quality);
