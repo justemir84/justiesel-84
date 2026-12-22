@@ -1,6 +1,6 @@
 {
   "name": "Justelemir",
-  "version": "2.6.3",
+  "version": "2.6.4",
   "description": "Dexter.pw, KMMovies, YTS, VidCloud, NetMirror, PopWatch, Vidlove, VidRift, VidBolt, ThugTV, 123Movies, VixSrc, VidRock, 4KHDHub, 4KHD Club, MoviesDrive, UHDMovies, FrameX TV, TungTube, Koddo sağlayıcıları",
   "scrapers": [
     {
@@ -376,7 +376,7 @@
     {
       "id": "tungtube",
       "name": "TungTube",
-      "version": "1.3.0",
+      "version": "1.4.0",
       "description": "media.tung.download (TungTube); indexer + önbellek listesi, /api/play ile hazır dosya, doğrudan MP4/MKV, codec/ses/HDR etiketleri ve ortalama Mbps, çok dilli VTT altyazı",
       "filename": "providers/tungtube.js",
       "supportedTypes": [
