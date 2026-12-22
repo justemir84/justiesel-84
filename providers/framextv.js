@@ -7,6 +7,11 @@
  * (edge2.framextv.app/bumper.m3u8) donduruyor. Bu yuzden SITE guncel
  * domain olmali ve bumper kaynaklari savunma amacli elenir.
  *
+ * Hiz icin: 1080p alti etiketli kaynaklar hic islenmez, zenginlestirme en
+ * fazla ENRICH_MAX kaynakla ve sinirli paralellikle yapilir, master'dan
+ * dogrulanamayan "Auto" kaynaklar listelenmez, cikti MAX_STREAMS ile sinirlidir.
+ * Hepsi bumper donerse kisa bir beklemeden sonra bir kez daha denenir.
+ *
  * Aggregates every available FrameX provider into one stream list.
  * Hermes-safe: Promise chains only, no async/await, no generators, no deps.
  */
@@ -18,7 +23,16 @@
   var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
   var TMDB_KEY = "90b2cae8d7161e8ba0f3836240d7d352";
   var TIMEOUT = 12000;
-  var MAX_STREAMS = 60;
+  // Kullanici cok fazla link istemiyor: 1080p+ en iyi kaynaklar yeter.
+  var MAX_STREAMS = 12;
+  // Zenginlestirme (master/HEAD) icin en fazla bu kadar kaynak islenir ve
+  // ayni anda en fazla ENRICH_CONCURRENCY istek acilir.
+  var ENRICH_MAX = 24;
+  var ENRICH_CONCURRENCY = 5;
+  // Hepsi "unavailable" bumper dondugunde kisa bir beklemeden sonra bir kez
+  // daha denenir (API bazen dakikalarca bumper modunda kaliyor).
+  var RETRY_WAIT_MS = 1200;
+  var RETRY_BUDGET_MS = 40000;
 
   /* Fallback provider list (used when /api/providers is unreachable) */
   var FALLBACK_PROVIDERS = [
@@ -57,6 +71,26 @@
     }));
   }
 
+  function wait(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  // En fazla `limit` isi ayni anda calistirir; sonuclar girdi sirasiyla doner.
+  function runLimited(list, limit, fn) {
+    var results = new Array(list.length);
+    var next = 0;
+    function worker() {
+      if (next >= list.length) return Promise.resolve();
+      var i = next++;
+      return Promise.resolve().then(function () { return fn(list[i], i); })
+        .then(function (v) { results[i] = v; }, function () { results[i] = null; })
+        .then(worker);
+    }
+    var workers = [];
+    for (var w = 0; w < Math.min(limit, list.length); w++) workers.push(worker());
+    return Promise.all(workers).then(function () { return results; });
+  }
+
   function qRank(q) {
     q = String(q || "").toLowerCase();
     if (q === "auto") return 2.5;
@@ -66,11 +100,6 @@
     if (/720|hd/.test(q)) return 2;
     if (/480|sd/.test(q)) return 1;
     return 0.5;
-  }
-
-  function isLowQuality(q) {
-    q = String(q || "").toLowerCase();
-    return /480|360|240|144/.test(q);
   }
 
   function normQuality(v) {
@@ -268,6 +297,7 @@
     var isTv = mediaType === "tv";
     var s = season || 1;
     var e = episode || 1;
+    var started = Date.now();
 
     var ctx = { title: "", year: "" };
 
@@ -288,66 +318,84 @@
 
       if (!providers.length) providers = FALLBACK_PROVIDERS.slice();
 
-      var tasks = providers.map(function (pid) {
-        return fetchStream(pid, tmdbId, isTv, s, e).then(function (r) {
-          if (!r) return [];
-          var out = [];
-          r.sources.forEach(function (src) {
-            if (!src || !src.url) return;
-            // "unavailable" bumper videosu gercek yayin degildir.
-            if (/bumper\.m3u8/i.test(String(src.url))) return;
-            var type = String(src.type || "").toLowerCase();
-            var isHls = type === "hls" || /\.m3u8(\?|$)/i.test(src.url);
-            var q = normQuality(src.quality);
-            if (isLowQuality(q)) return;
-            var server = src.server || r.serverName || pid;
-            var isDirect = (src.skipProxy === true);
-            var directTag = isDirect ? " Direct" : "";
-            out.push({
-              name: "FrameX - " + server + " " + q + directTag,
-              title: display + "\n" + server + " " + q + (isHls ? " [HLS]" : " [MP4]") + directTag,
-              url: src.url,
-              quality: q,
-              isM3u8: isHls,
-              type: isHls ? "hls" : "mp4",
-              headers: { "User-Agent": UA, "Referer": SITE + "/", "Origin": SITE },
-              subtitles: r.subtitles,
-              provider: "framextv",
-              direct: isDirect
+      // Tum sunucular bir kez taranir; toplanan kaynaklar URL ile tekillestirilir.
+      function sweep() {
+        var tasks = providers.map(function (pid) {
+          return fetchStream(pid, tmdbId, isTv, s, e).then(function (r) {
+            if (!r) return [];
+            var out = [];
+            r.sources.forEach(function (src) {
+              if (!src || !src.url) return;
+              // "unavailable" bumper videosu gercek yayin degildir.
+              if (/bumper\.m3u8/i.test(String(src.url))) return;
+              var type = String(src.type || "").toLowerCase();
+              var isHls = type === "hls" || /\.m3u8(\?|$)/i.test(src.url);
+              var q = normQuality(src.quality);
+              // 1080p alti etiketli kaynaklar zenginlestirmeye bile girmeden elenir;
+              // cozunurlugu belirsiz "Auto" kaynak master'indan dogrulanir.
+              if (!/^auto$/i.test(q) && qRank(q) < 3) return;
+              var server = src.server || r.serverName || pid;
+              var isDirect = (src.skipProxy === true);
+              var directTag = isDirect ? " Direct" : "";
+              out.push({
+                name: "FrameX - " + server + " " + q + directTag,
+                title: display + "\n" + server + " " + q + (isHls ? " [HLS]" : " [MP4]") + directTag,
+                url: src.url,
+                quality: q,
+                isM3u8: isHls,
+                type: isHls ? "hls" : "mp4",
+                headers: { "User-Agent": UA, "Referer": SITE + "/", "Origin": SITE },
+                subtitles: r.subtitles,
+                provider: "framextv",
+                direct: isDirect
+              });
+            });
+            return out;
+          });
+        });
+
+        return pAll(tasks).then(function (results) {
+          var collected = [];
+          var seenUrls = {};
+          results.forEach(function (r) {
+            if (!r || !r.ok || !Array.isArray(r.v)) return;
+            r.v.forEach(function (st) {
+              if (!st || !st.url) return;
+              if (seenUrls[st.url]) return;
+              seenUrls[st.url] = true;
+              collected.push(st);
             });
           });
-          return out;
+          return collected;
         });
-      });
+      }
 
-      return pAll(tasks).then(function (results) {
-        var collected = [];
-        var seenUrls = {};
-        results.forEach(function (r) {
-          if (!r || !r.ok || !Array.isArray(r.v)) return;
-          r.v.forEach(function (st) {
-            if (!st || !st.url) return;
-            if (seenUrls[st.url]) return;
-            seenUrls[st.url] = true;
-            collected.push(st);
-          });
-        });
-        collected.sort(function (a, b) {
-          var dd = (b.direct ? 1 : 0) - (a.direct ? 1 : 0);
-          if (dd) return dd;
-          return qRank(b.quality) - qRank(a.quality);
-        });
-        if (collected.length > MAX_STREAMS) collected = collected.slice(0, MAX_STREAMS);
+      return sweep().then(function (collected) {
+        // (a) Hepsi bumper/bos donduyse kisa bir beklemeden sonra bir kez daha dene.
+        if (!collected.length && Date.now() - started < RETRY_BUDGET_MS) {
+          console.log(tag + " Bos liste (bumper?), bir kez daha deneniyor");
+          return wait(RETRY_WAIT_MS).then(sweep);
+        }
+        return collected;
+      }).then(function (collected) {
+        // En iyi kalite once; en fazla ENRICH_MAX kaynak zenginlestirilir.
+        collected = collected.map(function (st, i) { return { st: st, i: i }; }).sort(function (a, b) {
+          var d = qRank(b.st.quality) - qRank(a.st.quality);
+          if (d) return d;
+          d = (b.st.direct ? 1 : 0) - (a.st.direct ? 1 : 0);
+          if (d) return d;
+          return a.i - b.i;
+        }).slice(0, ENRICH_MAX).map(function (x) { return x.st; });
 
-        var enrichTasks = collected.map(function (st) {
+        // (b) Sinirli paralellik: onlarca esZamanli istek baglantiyi boguyordu.
+        return runLimited(collected, ENRICH_CONCURRENCY, function (st) {
           if (st.type === "hls") return enrichHls(st);
           return enrichMp4(st);
-        });
-        return pAll(enrichTasks).then(function (res) {
-          var out = collected.slice();
-          res.forEach(function (r, i) {
-            if (r && r.ok && r.v) out[i] = r.v;
-          });
+        }).then(function (out) {
+          // 1080p alti ve master'dan dogrulanamayan "Auto" kaynaklar listelenmez.
+          out = (out || []).filter(function (st) { return st && st.url && qRank(st.quality) >= 3; });
+          out.sort(function (a, b) { return qRank(b.quality) - qRank(a.quality); });
+          out = out.slice(0, MAX_STREAMS);
           console.log(tag + " Found " + out.length + " streams");
           return out;
         });
