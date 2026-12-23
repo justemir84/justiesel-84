@@ -1,220 +1,512 @@
-const PROVIDER = "JustNet";
-// net79.cc artik net78.cc'ye 302 yapiyor; mirrorlar donuyor, sirayla denenir.
-const BASE_URLS = ["https://net78.cc", "https://net79.cc", "https://netmirrors.vip"];
-let BASE_URL = BASE_URLS[0];
-const USER_AGENT = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Mobile Safari/537.36";
-const REFERER = "https://videodownloader.site/";
-const LANGS = {
+/**
+ * JustNet - NetMirror (netmirror.ltd / netmirrors.vip / netmirror.film) saglayicisi - Nuvio
+ *
+ * Akis:
+ *   /watch-tmdb/{tmdb} -> player-config data-et token
+ *   -> /api/embed-tmdb/{tmdb} -> cr { c:[{sid,dp}] } (NetMirror katalog referansi)
+ *   -> h5-api.aoneroom.com /subject/play -> MP4 (720p+) + /subject/caption altyazilar.
+ *   Eski dogrudan embed yaniti (mode hls/proxy, streams[]/mp4/m3u8) da desteklenir.
+ *   Dublajlar: /api/variants-tmdb -> yalniz Turkish/English dub (her biri ayri stream).
+ *   Altyazilar: yalniz Turkce (tr / Turkce) altyazi donulur; diger diller elenir.
+ *
+ * Onemli:
+ *   - Eski net78.cc / net79.cc aynalari kapandi; guncel aynalar sirayla denenir.
+ *   - embed-tmdb artik mode:"none" + cr donduruyor; akis aoneroom play ucundan alinir.
+ *   - play/caption istegi Referer: https://123moviesfree.club/movies/{detailPath} ister.
+ *   - Medya (bcdnxw.hakunaymatata.com) Referer: https://123moviesfree.club/ ister (yoksa 429).
+ *   - Filmlerde se/ep gonderilmez; dizilerde &se=&ep= zorunlu.
+ *   - ES5/Promise (Hermes/QuickJS uyumlu): const/let, arrow, async/await, backtick yok.
+ */
+(function () {
+  "use strict";
+
+  var PROVIDER = "JustNet";
+  var BASE_URLS = ["https://netmirror.ltd", "https://netmirrors.vip", "https://netmirror.film"];
+  var NM_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Mobile Safari/537.36";
+  var H5_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
+  var H5_API = "https://h5-api.aoneroom.com/wefeed-h5api-bff";
+  var MEDIA_REFERER = "https://123moviesfree.club/";
+  var STREAM_HEADERS = {
+    "User-Agent": H5_UA,
+    "Referer": MEDIA_REFERER
+  };
+  var TIMEOUT = 10000;
+  var MAX_SUBS = 40;
+  var LANGS = {
     arabic: "Arabic", bangla: "Bengali", bengali: "Bengali", chinese: "Chinese",
     english: "English", french: "French", german: "German", gujarati: "Gujarati",
     hindi: "Hindi", indonesian: "Indonesian", italian: "Italian", japanese: "Japanese",
     kannada: "Kannada", korean: "Korean", malayalam: "Malayalam", marathi: "Marathi",
     portuguese: "Portuguese", punjabi: "Punjabi", russian: "Russian", spanish: "Spanish",
-    tamil: "Tamil", telugu: "Telugu", thai: "Thai", turkish: "Turkish", "türkçe": "Turkish", turkce: "Turkish", tr: "Turkish",
+    tamil: "Tamil", telugu: "Telugu", thai: "Thai", turkish: "Turkish",
+    "türkçe": "Turkish", turkce: "Turkish", tr: "Turkish",
     en: "English", eng: "English",
-    urdu: "Urdu", vietnamese: "Vietnamese",
-};
-const HEADERS = {
-    "User-Agent": USER_AGENT,
-    "Referer": `${BASE_URL}/`,
-    "Accept": "application/json, text/plain, */*",
-};
-const S_HEADERS = {
-    "User-Agent": USER_AGENT,
-    "Referer": REFERER,
-};
+    urdu: "Urdu", vietnamese: "Vietnamese"
+  };
 
-const list = (value) => (Array.isArray(value) ? value : []);
-const isObject = (value) => value && typeof value === "object";
+  function list(value) {
+    return Array.isArray(value) ? value : [];
+  }
 
-async function fetchJson(url) {
-    try {
-        const response = await fetch(url, { method: "GET", headers: HEADERS });
-        const body = response && response.ok ? ((await response.text()) || "").trim() : "";
-        return body && body.charAt(0) !== "<" ? JSON.parse(body) : null;
-    } catch (error) {
+  function isObject(value) {
+    return !!value && typeof value === "object";
+  }
+
+  function fetchTimeout(url, options, timeout) {
+    timeout = timeout || TIMEOUT;
+    var timer = null;
+    var guard = new Promise(function (_, reject) {
+      timer = setTimeout(function () { reject(new Error("Timeout")); }, timeout);
+    });
+    return Promise.race([fetch(url, options || {}), guard]).then(function (res) {
+      if (timer) clearTimeout(timer);
+      return res;
+    }, function (err) {
+      if (timer) clearTimeout(timer);
+      throw err;
+    });
+  }
+
+  function fetchJson(url, options) {
+    return fetchTimeout(url, options).then(function (res) {
+      return res && res.ok ? res.text() : "";
+    }).then(function (body) {
+      body = String(body || "").trim();
+      if (!body || body.charAt(0) === "<") return null;
+      try {
+        return JSON.parse(body);
+      } catch (e) {
         return null;
-    }
-}
+      }
+    }).catch(function () {
+      return null;
+    });
+  }
 
-// Site artik embed-tmdb'de token istiyor: {"ok":false,"needToken":true}
-// Token, /watch-tmdb/{id} sayfasindaki player-config'in data-et alaninda.
-async function fetchEmbedToken(contentId) {
-    for (const base of BASE_URLS) {
-        try {
-            const response = await fetch(`${base}/watch-tmdb/${contentId}`, {
-                method: "GET",
-                headers: { "User-Agent": USER_AGENT, "Accept": "text/html, */*" },
-            });
-            if (!response || !response.ok) continue;
-            const html = await response.text();
-            const et = (String(html).match(/data-et="([^"]+)"/) || [])[1] || "";
-            if (et) {
-                BASE_URL = base;
-                return et;
+  function nmHeaders(base) {
+    return {
+      "User-Agent": NM_UA,
+      "Referer": base + "/",
+      "Accept": "application/json, text/plain, */*"
+    };
+  }
+
+  // Token, /watch-tmdb/{id} sayfasindaki player-config'in data-et alaninda.
+  function getToken(base, contentId) {
+    return fetchTimeout(base + "/watch-tmdb/" + contentId, {
+      method: "GET",
+      headers: { "User-Agent": NM_UA, "Accept": "text/html, */*" }
+    }).then(function (res) {
+      return res && res.ok ? res.text() : "";
+    }).then(function (html) {
+      var match = String(html || "").match(/data-et="([^"]+)"/);
+      return match ? match[1] : "";
+    }).catch(function () {
+      return "";
+    });
+  }
+
+  // Aynalari sirayla dener: token al -> embed-tmdb + variants-tmdb.
+  function resolveEmbed(contentId, isTv, season, episode) {
+    function tryBase(index) {
+      if (index >= BASE_URLS.length) return Promise.resolve(null);
+      var base = BASE_URLS[index];
+      var type = isTv ? "tv" : "movie";
+      var qs = isTv ? "se=" + encodeURIComponent(season) + "&ep=" + encodeURIComponent(episode) : "";
+      var variantsUrl = base + "/api/variants-tmdb/" + type + "/" + contentId + (qs ? "?" + qs : "");
+      var embedBase = base + "/api/embed-tmdb/" + contentId + "?type=" + type + (qs ? "&" + qs : "");
+      var headers = nmHeaders(base);
+
+      return getToken(base, contentId).then(function (et) {
+        if (!et) return tryBase(index + 1);
+
+        function attempt(token, retries) {
+          var embedUrl = embedBase + (token ? "&et=" + encodeURIComponent(token) : "");
+          return Promise.all([
+            fetchJson(embedUrl, { headers: headers }),
+            fetchJson(variantsUrl, { headers: headers })
+          ]).then(function (results) {
+            var embed = results[0];
+            var variants = results[1];
+            if (embed && embed.needToken && retries > 0) {
+              return getToken(base, contentId).then(function (fresh) {
+                if (!fresh || fresh === token) return tryBase(index + 1);
+                return attempt(fresh, retries - 1);
+              });
             }
-        } catch (error) {
-            // sonraki mirror'i dene
+            if (!embed || embed.ok !== true) return tryBase(index + 1);
+            return {
+              base: base,
+              contentId: contentId,
+              embed: embed,
+              variants: variants,
+              embedUrl: embedUrl
+            };
+          });
         }
-    }
-    return "";
-}
 
-function getTier(height) {
-    const pixels = Number(height) || 0;
+        return attempt(et, 2);
+      });
+    }
+
+    return tryBase(0);
+  }
+
+  function getTier(height) {
+    var match = String(height == null ? "" : height).match(/\d+/);
+    var pixels = match ? parseInt(match[0], 10) : 0;
     if (pixels >= 2160) return 2160;
     if (pixels >= 1080 && pixels < 1440) return 1080;
     if (pixels >= 720 && pixels < 1080) return 720;
-    // 480p ve alti filtrelenir: 720p altindaki tier 0 doner, extractStreams eler.
+    // 480p ve alti filtrelenir: 720p altindaki tier 0 doner, stream listesine girmez.
     return 0;
-}
+  }
 
-function buildSortPrefix(tier) {
-    return [2160, 1080, 720].indexOf(tier).toString(2).padStart(20, "0")
-        .replace(/./g, (bit) => (bit === "1" ? "\uFEFF" : "\u200B"));
-}
-
-function formatFileSize(bytes) {
-    const value = Number(bytes);
-    if (!isFinite(value) || value <= 0) return "";
-    const gigabytes = value / 1024 ** 3;
-    return gigabytes >= 1
-        ? `${gigabytes.toFixed(2).replace(/\.?0+$/, "")} GB`
-        : `${Math.round(value / 1024 ** 2)} MB`;
-}
-
-function selectDubVariants(payload) {
-    // Yalniz Turkce ve Ingilizce dublaj donulur; Hindi/Telugu/Tamil vb. varyantlar
-    // istek uzerine elenir. Turkce sira en onde oldugu icin katalogda Turkce dublaj
-    // varsa slice'a takilmadan her zaman doner.
-    const preferred = ["Turkish", "English"];
-    const rank = (language) => {
-        const index = preferred.indexOf(language);
-        return index < 0 ? preferred.length : index;
-    };
-
-    return list(payload?.variants)
-        .filter((variant) => isObject(variant) && variant.isOriginal !== true)
-        .map((variant) => ({
-            subjectId: String(variant.dubSubjectId || ""),
-            detailPath: String(variant.detailPath || ""),
-            // API alani "language" (or. "Hindi dub"); eski dosyada bozulan "langUSER_AGENTge" okunuyordu.
-            language: (String(variant.language || "").trim().match(/^(.*)\s+dub$/i)?.[1] ?? "")
-                .split(/[\s+,&\/|.:;_()\[\]{}-]+/)
-                .map((token) => LANGS[token.toLowerCase()])
-                .find(Boolean),
-        }))
-        .filter((variant) => variant.subjectId && variant.detailPath && preferred.indexOf(variant.language) !== -1)
-        .sort((left, right) => rank(left.language) - rank(right.language))
-        .filter((variant, index, all) => all.findIndex((other) => other.subjectId === variant.subjectId) === index)
-        .filter((variant, index, all) => all.findIndex((other) => other.language === variant.language) === index)
-        .slice(0, preferred.length);
-}
-
-function extractStreams(payload, language) {
-    if (!payload || payload.ok !== true) return [];
-
-    const entries = list(payload.streams)
-        .filter(isObject)
-        .map((entry) => ({ url: entry.url, height: entry.resolution, size: entry.size }));
-    if (!entries.length) entries.push({ url: payload.mp4, height: payload.resolution, size: 0 });
-
-    return entries
-        .map((entry) => ({
-            url: String(entry.url || ""),
-            tier: getTier(entry.height),
-            language: language || "Original",
-            size: formatFileSize(entry.size),
-        }))
-        .filter((stream) => stream.url.startsWith("http") && stream.tier);
-}
-
-function extractSubtitles(payload) {
-    return list(payload?.captions)
-        .filter((caption) => isObject(caption) && caption.url)
-        .map((caption) => {
-            const path = String(caption.url);
-            const language = String(caption.lang || caption.name || "Unknown");
-            return {
-                url: path.startsWith("http") ? path : `${BASE_URL}${path.startsWith("/") ? path : `/${path}`}`,
-                language,
-                name: String(caption.name || language),
-            };
-        })
-        .slice(0, 40);
-}
-
-function mergeStreamGroups(groups) {
-    const streamsByUrl = new Map();
-    groups.flat().forEach((stream) => {
-        const key = stream.url.split("?")[0];
-        const existing = streamsByUrl.get(key);
-        if (!existing || (existing.language === "Original" && stream.language !== "Original")) {
-            streamsByUrl.set(key, stream);
-        }
-    });
-    return [...streamsByUrl.values()];
-}
-
-function returnStream(stream, subtitles) {
-    const mainTitle = `${buildSortPrefix(stream.tier)}${PROVIDER} \u2022 ${stream.language}`;
-    const qualityUp = `${stream.tier}P`;
-    const streamTitle = stream.size || stream.language;
-    return {
-        name: mainTitle,
-        title: mainTitle,
-        url: stream.url,
-        quality: `${qualityUp} \u2022 ${streamTitle}`,
-        type: stream.url.includes(".m3u8") ? "hls" : "mp4",
-        headers: S_HEADERS,
-        ...(subtitles.length && { subtitles }),
-    };
-}
-
-async function getStreams(tmdbId, mediaType, season, episode) {
-    try {
-        const contentId = String(tmdbId);
-        const isTvShow = mediaType === "tv";
-        if (!/^\d+$/.test(contentId) || (isTvShow && (season == null || episode == null))) return [];
-
-        const type = isTvShow ? "tv" : "movie";
-        const query = isTvShow ? `se=${season}&ep=${episode}` : "";
-        const variantsUrl = `${BASE_URL}/api/variants-tmdb/${type}/${contentId}${query && `?${query}`}`;
-
-        // Token'i sayfadan al, embed'i cagir; needToken donerse token'i tazele.
-        let et = await fetchEmbedToken(contentId);
-        const embedBase = `${BASE_URL}/api/embed-tmdb/${contentId}?type=${type}${query && `&${query}`}`;
-        const embedUrlFor = (token) => token ? `${embedBase}&et=${encodeURIComponent(token)}` : embedBase;
-
-        let embed = null;
-        let variants = null;
-        let embedUrl = embedUrlFor(et);
-        for (let attempt = 0; attempt < 3 && !embed; attempt += 1) {
-            [embed, variants] = await Promise.all([fetchJson(embedUrlFor(et)), fetchJson(variantsUrl)]);
-            if (embed && embed.needToken) {
-                const fresh = await fetchEmbedToken(contentId);
-                if (!fresh || fresh === et) { embed = null; break; }
-                et = fresh;
-                embed = null;
-            }
-        }
-        if (!embed) return [];
-        embedUrl = embedUrlFor(et);
-
-        const dubGroups = await Promise.all(selectDubVariants(variants).map(async (variant) => {
-            const dubUrl = `${embedUrl}&dub=${encodeURIComponent(variant.subjectId)}&dubdp=${encodeURIComponent(variant.detailPath)}`;
-            const payload = await fetchJson(dubUrl);
-            return payload && payload.needToken
-                ? extractStreams(await fetchJson(embedUrlFor(await fetchEmbedToken(contentId)) + `&dub=${encodeURIComponent(variant.subjectId)}&dubdp=${encodeURIComponent(variant.detailPath)}`), variant.language)
-                : extractStreams(payload, variant.language);
-        }));
-
-        const subtitles = extractSubtitles(embed);
-        return mergeStreamGroups([extractStreams(embed, ""), ...dubGroups])
-            .map((stream) => returnStream(stream, subtitles));
-    } catch (error) {
-        return [];
+  function buildSortPrefix(tier) {
+    var idx = [2160, 1080, 720].indexOf(tier);
+    if (idx < 0) idx = 0;
+    var bits = idx.toString(2);
+    while (bits.length < 20) bits = "0" + bits;
+    var out = "";
+    for (var i = 0; i < bits.length; i++) {
+      out += bits.charAt(i) === "1" ? "\uFEFF" : "\u200B";
     }
-}
+    return out;
+  }
 
-module.exports = { getStreams };
+  function formatFileSize(bytes) {
+    var value = Number(bytes);
+    if (!isFinite(value) || value <= 0) return "";
+    var gigabytes = value / Math.pow(1024, 3);
+    if (gigabytes >= 1) {
+      return gigabytes.toFixed(2).replace(/\.?0+$/, "") + " GB";
+    }
+    return Math.round(value / (1024 * 1024)) + " MB";
+  }
+
+  function parseVariantLanguage(rawLanguage) {
+    var raw = String(rawLanguage || "").trim();
+    var match = raw.match(/^(.*)\s+dub$/i);
+    if (!match) return "";
+    var tokens = match[1].split(/[\s+,&\/|.:;_()\[\]{}-]+/);
+    for (var i = 0; i < tokens.length; i++) {
+      var mapped = LANGS[String(tokens[i]).toLowerCase()];
+      if (mapped) return mapped;
+    }
+    return "";
+  }
+
+  function selectDubVariants(payload) {
+    // Yalniz Turkce ve Ingilizce dublaj donulur; Turkce sirada onde.
+    var preferred = ["Turkish", "English"];
+    var variants = list(payload && payload.variants);
+    var out = [];
+    var seenSid = {};
+    var seenLang = {};
+
+    for (var i = 0; i < variants.length; i++) {
+      var variant = variants[i];
+      if (!isObject(variant) || variant.isOriginal === true) continue;
+      var language = parseVariantLanguage(variant.language);
+      if (preferred.indexOf(language) === -1) continue;
+      var subjectId = String(variant.dubSubjectId || "");
+      var detailPath = String(variant.detailPath || "");
+      if (!subjectId || !detailPath) continue;
+      if (seenSid[subjectId] || seenLang[language]) continue;
+      seenSid[subjectId] = true;
+      seenLang[language] = true;
+      out.push({
+        subjectId: subjectId,
+        detailPath: detailPath,
+        language: language,
+        order: out.length
+      });
+    }
+
+    out.sort(function (left, right) {
+      var rankDiff = preferred.indexOf(left.language) - preferred.indexOf(right.language);
+      return rankDiff !== 0 ? rankDiff : left.order - right.order;
+    });
+    return out.slice(0, preferred.length);
+  }
+
+  // Eski dogrudan embed cevabi (mode hls/proxy, streams[]/mp4/m3u8).
+  function extractEmbedStreams(payload, language) {
+    if (!payload || payload.ok !== true) return [];
+    var raw = list(payload.streams);
+    var entries = [];
+    for (var i = 0; i < raw.length; i++) {
+      var item = raw[i];
+      if (!isObject(item)) continue;
+      entries.push({
+        url: item.url,
+        height: item.resolution != null ? item.resolution : item.resolutions,
+        size: item.size
+      });
+    }
+    if (!entries.length && payload.mp4) {
+      entries.push({ url: payload.mp4, height: payload.resolution, size: 0 });
+    }
+    if (!entries.length && payload.m3u8) {
+      entries.push({ url: payload.m3u8, height: payload.resolution || 1080, size: 0 });
+    }
+
+    var out = [];
+    for (var j = 0; j < entries.length; j++) {
+      var entry = entries[j];
+      var url = String(entry.url || "");
+      var tier = getTier(entry.height);
+      if (url.indexOf("http") !== 0 || !tier) continue;
+      out.push({
+        url: url,
+        tier: tier,
+        language: language || "Original",
+        size: formatFileSize(entry.size)
+      });
+    }
+    return out;
+  }
+
+  function isTurkishSubtitle(code, label) {
+    var rawCode = String(code || "").trim().toLowerCase().replace(/_/g, "-");
+    if (rawCode === "tr" || rawCode.indexOf("tr-") === 0 || rawCode === "tur" || rawCode === "turkish" ||
+        rawCode === "türkçe" || rawCode === "turkce") {
+      return true;
+    }
+    var rawLabel = String(label || "").trim().toLowerCase();
+    return /t[üu]rk/.test(rawLabel) || rawLabel === "turkce";
+  }
+
+  function extractEmbedSubtitles(payload, base) {
+    var captions = list(payload && payload.captions);
+    var out = [];
+    var seen = {};
+    for (var i = 0; i < captions.length && out.length < MAX_SUBS; i++) {
+      var caption = captions[i];
+      if (!isObject(caption) || !caption.url) continue;
+      var path = String(caption.url);
+      var language = String(caption.lang || caption.language || caption.name || "Unknown");
+      var name = String(caption.name || language);
+      if (!isTurkishSubtitle(language, name)) continue;
+      var url = path.indexOf("http") === 0
+        ? path
+        : base + (path.charAt(0) === "/" ? path : "/" + path);
+      if (seen[url]) continue;
+      seen[url] = true;
+      out.push({ url: url, language: "tr", name: name, lang: name });
+    }
+    return out;
+  }
+
+  function extractAoneroomStreams(payload, language) {
+    if (!payload || !isObject(payload.data)) return [];
+    var data = payload.data;
+    var entries = list(data.streams).concat(list(data.hls));
+    var out = [];
+    var seen = {};
+    for (var i = 0; i < entries.length; i++) {
+      var entry = entries[i];
+      if (!isObject(entry)) continue;
+      var url = String(entry.url || "");
+      if (url.indexOf("http") !== 0 || seen[url]) continue;
+      var height = entry.resolutions != null ? entry.resolutions : entry.resolution;
+      var tier = getTier(height);
+      if (!tier) continue;
+      seen[url] = true;
+      out.push({
+        url: url,
+        tier: tier,
+        language: language || "Original",
+        size: formatFileSize(entry.size),
+        _mediaId: entry.id ? String(entry.id) : ""
+      });
+    }
+    return out;
+  }
+
+  function fetchCaptions(subjectId, detailPath, mediaId) {
+    if (!mediaId) return Promise.resolve([]);
+    var url = H5_API + "/subject/caption?format=MP4&id=" + encodeURIComponent(mediaId) +
+      "&subjectId=" + encodeURIComponent(subjectId) +
+      "&detailPath=" + encodeURIComponent(detailPath);
+    return fetchJson(url, {
+      headers: {
+        "User-Agent": H5_UA,
+        "Accept": "application/json",
+        "Referer": MEDIA_REFERER + "movies/" + detailPath
+      }
+    }).then(function (payload) {
+      var captions = list(payload && payload.data && payload.data.captions);
+      var out = [];
+      var seen = {};
+      for (var i = 0; i < captions.length && out.length < MAX_SUBS; i++) {
+        var caption = captions[i];
+        if (!isObject(caption) || !caption.url) continue;
+        var code = String(caption.lan || caption.lanName || "und");
+        var label = String(caption.lanName || caption.lan || "und");
+        // Senkron sorunu yasamamak icin kaynaktaki yalniz Turkce altyazilar donulur.
+        if (!isTurkishSubtitle(code, label)) continue;
+        var capUrl = String(caption.url);
+        if (seen[capUrl]) continue;
+        seen[capUrl] = true;
+        // Nuvio "language" (ve gorunen "name") bekler; eski istemciler icin "lang" da yazilir.
+        out.push({ url: capUrl, language: "tr", name: label, lang: label });
+      }
+      return out;
+    });
+  }
+
+  // NetMirror embed'in verdigi subjectId/detailPath ile aoneroom play ucundan akis cozer.
+  function resolvePlay(subjectId, detailPath, language, isTv, season, episode) {
+    if (!subjectId || !detailPath) return Promise.resolve([]);
+    var url = H5_API + "/subject/play?subjectId=" + encodeURIComponent(subjectId) +
+      "&detailPath=" + encodeURIComponent(detailPath) +
+      (isTv ? "&se=" + encodeURIComponent(season) + "&ep=" + encodeURIComponent(episode) : "");
+    return fetchJson(url, {
+      headers: {
+        "User-Agent": H5_UA,
+        "Accept": "application/json",
+        "Referer": MEDIA_REFERER + "movies/" + detailPath
+      }
+    }).then(function (payload) {
+      var streams = extractAoneroomStreams(payload, language);
+      if (!streams.length) return [];
+      var mediaId = streams[0]._mediaId;
+      return fetchCaptions(subjectId, detailPath, mediaId).then(function (subtitles) {
+        for (var i = 0; i < streams.length; i++) {
+          var stream = streams[i];
+          delete stream._mediaId;
+          if (subtitles.length) stream.subtitles = subtitles;
+        }
+        return streams;
+      });
+    });
+  }
+
+  function resolveRefs(refs, language, isTv, season, episode) {
+    var clean = [];
+    var raw = list(refs);
+    for (var i = 0; i < raw.length && clean.length < 3; i++) {
+      var ref = raw[i];
+      if (isObject(ref) && ref.sid && ref.dp) {
+        clean.push({ subjectId: String(ref.sid), detailPath: String(ref.dp) });
+      }
+    }
+    var index = 0;
+
+    function next() {
+      if (index >= clean.length) return Promise.resolve([]);
+      var ref = clean[index];
+      index += 1;
+      return resolvePlay(ref.subjectId, ref.detailPath, language, isTv, season, episode).then(function (streams) {
+        return streams.length ? streams : next();
+      });
+    }
+
+    return next();
+  }
+
+  function resolveDubVariant(result, variant, isTv, season, episode) {
+    // Yeni akis: embed cr donduruyor -> varyant subjectId/detailPath ile play cagir.
+    if (result.embed && result.embed.cr) {
+      return resolvePlay(variant.subjectId, variant.detailPath, variant.language, isTv, season, episode);
+    }
+    // Eski akis: embed'e &dub=&dubdp= eklenerek dogrudan akis alinir.
+    var dubUrl = result.embedUrl +
+      "&dub=" + encodeURIComponent(variant.subjectId) +
+      "&dubdp=" + encodeURIComponent(variant.detailPath);
+    return fetchJson(dubUrl, { headers: nmHeaders(result.base) }).then(function (payload) {
+      return extractEmbedStreams(payload, variant.language);
+    });
+  }
+
+  function mergeStreamGroups(groups) {
+    var byKey = {};
+    var order = [];
+    for (var g = 0; g < groups.length; g++) {
+      var arr = list(groups[g]);
+      for (var i = 0; i < arr.length; i++) {
+        var stream = arr[i];
+        if (!stream || !stream.url) continue;
+        var key = String(stream.url).split("?")[0];
+        var existing = byKey[key];
+        if (!existing) {
+          byKey[key] = stream;
+          order.push(key);
+        } else if (existing.language === "Original" && stream.language !== "Original") {
+          byKey[key] = stream;
+        }
+      }
+    }
+    var out = [];
+    for (var j = 0; j < order.length; j++) out.push(byKey[order[j]]);
+    return out;
+  }
+
+  function returnStream(stream, subtitles) {
+    var mainTitle = buildSortPrefix(stream.tier) + PROVIDER + " \u2022 " + stream.language;
+    var quality = stream.tier + "P \u2022 " + (stream.size || stream.language);
+    var result = {
+      name: mainTitle,
+      title: mainTitle,
+      url: stream.url,
+      quality: quality,
+      type: String(stream.url).indexOf(".m3u8") !== -1 ? "hls" : "mp4",
+      headers: STREAM_HEADERS
+    };
+    if (subtitles && subtitles.length) result.subtitles = subtitles;
+    return result;
+  }
+
+  function getStreams(tmdbId, mediaType, season, episode) {
+    var contentId = String(tmdbId == null ? "" : tmdbId);
+    var isTv = String(mediaType || "").toLowerCase() === "tv";
+    if (!/^\d+$/.test(contentId)) return Promise.resolve([]);
+    if (isTv && (season == null || episode == null)) return Promise.resolve([]);
+    var seasonNo = Number(season == null ? 1 : season);
+    var episodeNo = Number(episode == null ? 1 : episode);
+    if (!isFinite(seasonNo) || !isFinite(episodeNo)) return Promise.resolve([]);
+
+    return resolveEmbed(contentId, isTv, seasonNo, episodeNo).then(function (result) {
+      if (!result) return [];
+      var embed = result.embed;
+      var variants = result.variants;
+      var legacySubtitles = extractEmbedSubtitles(embed, result.base);
+      var legacyStreams = extractEmbedStreams(embed, "");
+
+      var originalTask;
+      if (legacyStreams.length) {
+        originalTask = Promise.resolve(legacyStreams);
+      } else {
+        var refs = list(embed.cr && embed.cr.c);
+        if (!refs.length && variants && variants.defaultSubjectId && variants.defaultDetailPath) {
+          refs = [{ sid: variants.defaultSubjectId, dp: variants.defaultDetailPath }];
+        }
+        originalTask = resolveRefs(refs, "", isTv, seasonNo, episodeNo);
+      }
+
+      var dubTasks = selectDubVariants(variants).map(function (variant) {
+        return resolveDubVariant(result, variant, isTv, seasonNo, episodeNo);
+      });
+
+      return Promise.all([originalTask, Promise.all(dubTasks)]).then(function (all) {
+        var groups = [all[0]].concat(all[1]);
+        var merged = mergeStreamGroups(groups);
+        var out = [];
+        for (var i = 0; i < merged.length; i++) {
+          var stream = merged[i];
+          out.push(returnStream(stream, stream.subtitles || legacySubtitles));
+        }
+        return out;
+      });
+    }).catch(function () {
+      return [];
+    });
+  }
+
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = { getStreams: getStreams };
+  } else {
+    this.getStreams = getStreams;
+  }
+})();
