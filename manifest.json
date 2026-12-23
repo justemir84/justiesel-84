@@ -1,6 +1,6 @@
 {
   "name": "Justelemir",
-  "version": "2.6.6",
+  "version": "2.6.7",
   "description": "Dexter.pw, KMMovies, YTS, VidCloud, NetMirror, PopWatch, Vidlove, VidRift, VidBolt, ThugTV, 123Movies, VixSrc, VidRock, 4KHDHub, 4KHD Club, MoviesDrive, UHDMovies, FrameX TV, TungTube, Koddo sağlayıcıları",
   "scrapers": [
     {
@@ -74,7 +74,7 @@
     {
       "id": "justnet",
       "name": "JustNet",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "description": "NetMirror  TMDB ID ile film ve dizi akışları (720p+), çoklu dilde ses varyantları ve kaynakta varsa altyazılar",
       "filename": "providers/justnet.js",
       "supportedTypes": [
