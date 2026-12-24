@@ -16,6 +16,7 @@
 
   // Domain değişirse SADECE bu satırı değiştir — dosyanın geri kalanı otomatik uyum sağlar.
   // Güncel kanonik domain: kmmovies.casa (kmmovies.com buraya 302 atıyor; eski zm1 alt-domaini hâlâ çalışıyor ama WP linkleri casa dönüyor).
+  // Telegram duyurusu (Aralık 2026): güncel adresler kmmovies.homes ve kmmovies.ink.
   var SITE_DOMAIN = "kmmovies.casa";
   var BASE = "https://" + SITE_DOMAIN;
   var SITE_RE = SITE_DOMAIN.replace(/\./g, "\\.");
@@ -26,7 +27,7 @@
 
   // Domain tek nokta olmasin: adaylar wp-json ping'i ile sirayla dogrulanir,
   // ilk calisan BASE olur (moviesdrive'daki desen). Ilk aday yukaridaki SITE_DOMAIN.
-  var BASE_CANDIDATES = [BASE, "https://kmmovies.com", "https://zm1.kmmovies.bond"];
+  var BASE_CANDIDATES = [BASE, "https://kmmovies.homes", "https://kmmovies.ink", "https://kmmovies.com", "https://zm1.kmmovies.bond"];
   var basePromise = null;
   function ensureBase() {
     if (basePromise) return basePromise;
@@ -427,6 +428,22 @@
 
   // --- online.php -> window.VIDEO_URL (r2.dev direct) ---
   function resolveWatchOnline(watchUrl) {
+    // Yeni sablonda WATCH ONLINE adresi bazen dosyayi dogrudan tasir:
+    // .../nf/index.php?videoUrl=https://...r2.dev/...mkv (or. Avatar gonderileri).
+    // nf sayfasi (z1.kmphotos.cv) DNS'te yokken bile parametredeki dogrudan
+    // dosya adresi kullanilabilir; download99.php ise o zincire yonlendirilir.
+    var vm = String(watchUrl || "").match(/[?&]videoUrl=([^&]+)/i);
+    if (vm) {
+      var target = vm[1];
+      try { target = decodeURIComponent(target); } catch (e) { target = vm[1]; }
+      if (/download99\.php/i.test(target)) {
+        return resolveDownload99(target);
+      }
+      if (/^https?:\/\//i.test(target) && isFileUrl(target) &&
+          /\.(mkv|mp4|webm|avi|mov|m3u8)(\?|#|$)/i.test(target)) {
+        return Promise.resolve(target);
+      }
+    }
     return fetchTimeout(watchUrl, { headers: headers(BASE + "/") })
       .then(function (r) {
         if (!r.ok) throw new Error("watch " + r.status);
