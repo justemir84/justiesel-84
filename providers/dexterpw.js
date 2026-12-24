@@ -112,10 +112,51 @@
     return isFinite(n) ? n : 0;
   }
 
+  function fpsPenalty(f) {
+    // 25 fps (PAL) altyazi 23.976 videoda zamanla kayar; 23.976/24 en guvenlisi.
+    var fps = Number(f && f.fps);
+    if (!isFinite(fps) || fps <= 0) return 1;
+    if (Math.abs(fps - 23.976) < 0.1 || Math.abs(fps - 24) < 0.1) return 0;
+    if (Math.abs(fps - 25) < 0.1) return 3;
+    return 4;
+  }
+
+  function releasePenalty(f) {
+    // Sürüm tipi: BluRay/WEB zamanlamasi genelde ayni kaynaktadir; HDTV/DVD/tele-kayitlar kayik olur.
+    var r = String((f && f.release) || "").toLowerCase();
+    if (!r) return 1;
+    if (/cam|ts|telesync|hdcam|hdts/.test(r)) return 4;
+    if (/bluray|blu-ray|bdrip|brrip|web-dl|webdl|webrip|web\s/.test(r)) return 0;
+    if (/hdtv|pdtv/.test(r)) return 1;
+    if (/dvdrip|dvd|bdscr|webscr/.test(r)) return 2;
+    return 1;
+  }
+
+  function titlePenalty(f, coreTokens) {
+    if (!coreTokens || !coreTokens.length) return 0;
+    var rel = String((f && f.release) || "").toLowerCase();
+    var relTokens = rel.split(/[^a-z0-9]+/).filter(function (w) { return w !== ""; });
+    var hit = false;
+    for (var i = 0; i < coreTokens.length; i++) {
+      if (relTokens.indexOf(coreTokens[i]) !== -1) { hit = true; break; }
+    }
+    var pen = hit ? 0 : 6;
+    // Devam filmi ipuclari baslikta yoksa cezalandir ("Matrix Revolutions" gibi).
+    var sequels = ["reloaded", "revolutions", "awakening", "resurrections", "reckoning", "fallout", "aftermath", "retribution", "legacy", "return", "returns", "goodbye", "part", "chapter", "volume"];
+    for (var j = 0; j < sequels.length; j++) {
+      if (relTokens.indexOf(sequels[j]) !== -1 && coreTokens.indexOf(sequels[j]) === -1) pen += 6;
+    }
+    return pen;
+  }
+
   function subCompare(a, b) {
     var af = (a.forced || a.machine) ? 1 : 0;
     var bf = (b.forced || b.machine) ? 1 : 0;
     if (af !== bf) return af - bf;
+    // Senkron once: yanlis fps / farkli surum tipindeki altyazi en iyi rank'ta olsa bile geride kalir.
+    var ap = fpsPenalty(a) * 10 + releasePenalty(a) + (num(a._titlePenalty) || 0) * 10;
+    var bp = fpsPenalty(b) * 10 + releasePenalty(b) + (num(b._titlePenalty) || 0) * 10;
+    if (ap !== bp) return ap - bp;
     var ar = num(a.rank), br = num(b.rank);
     if (ar !== br) return br - ar;
     var ad = num(a.downloads), bd = num(b.downloads);
@@ -173,10 +214,17 @@
     });
   }
 
-  function buildSubtitlePlan(files) {
+  function buildSubtitlePlan(files, titleText) {
+    var stop = { the: 1, and: 1, of: 1, a: 1, an: 1, in: 1, on: 1, to: 1 };
+    var coreTokens = String(titleText || "").toLowerCase().split(/[^a-z0-9]+/).filter(function (w) {
+      return w.length >= 3 && !stop[w] && !/^\d{4}$/.test(w);
+    });
     var groups = {}, langOrder = [];
     files.forEach(function (f) {
       if (!f || !f.id || !f.lang) return;
+      // Baska basligin altyazisi (or. devam filmi) senkron da olmaz, icerik de yanlis olur.
+      if (f.otherTitle) return;
+      f._titlePenalty = titlePenalty(f, coreTokens);
       var lang = String(f.lang);
       if (!groups[lang]) {
         groups[lang] = [];
@@ -197,7 +245,7 @@
         lang: lang,
         priority: lc === "tr" ? 0 : (lc === "en" ? 1 : 2),
         bestRank: num(sorted[0].rank),
-        candidates: diversifySubSources(sorted),
+        candidates: sorted,
         keep: keep,
         maxInspect: maxInspect
       });
@@ -210,8 +258,8 @@
     return metas;
   }
 
-  function verifySubtitleCandidates(files, path, started) {
-    var metas = buildSubtitlePlan(files);
+  function verifySubtitleCandidates(files, path, started, titleText) {
+    var metas = buildSubtitlePlan(files, titleText);
     var states = [];
     for (var si = 0; si < metas.length; si++) {
       var m = metas[si];
@@ -310,7 +358,7 @@
     });
   }
 
-  function fetchTitleSubtitles(mediaType, tmdbId, season, episode) {
+  function fetchTitleSubtitles(mediaType, tmdbId, season, episode, titleFn) {
     var path = subtitlePath(mediaType, tmdbId, season, episode);
     if (!path) return Promise.resolve([]);
     var started = Date.now();
@@ -330,7 +378,16 @@
     }).then(function (json) {
       var files = json && Array.isArray(json.files) ? json.files : [];
       if (!files.length) return [];
-      return verifySubtitleCandidates(files, path, started);
+      var titleP = Promise.resolve("");
+      if (typeof titleFn === "function") {
+        try { titleP = Promise.resolve(titleFn()).catch(function () { return ""; }); } catch (e) { titleP = Promise.resolve(""); }
+        if (typeof setTimeout === "function") {
+          titleP = Promise.race([titleP, new Promise(function (res) { setTimeout(function () { res(""); }, 2000); })]);
+        }
+      }
+      return titleP.then(function (titleText) {
+        return verifySubtitleCandidates(files, path, started, titleText);
+      });
     }).catch(function (err) {
       console.log("[Dexter] Subtitle list error: " + (err && err.message ? err.message : err));
       return [];
@@ -618,8 +675,15 @@
 
   function getStreams(tmdbId, mediaType, season, episode) {
     console.log("[Dexter] Fetching " + mediaType + " " + tmdbId + (season ? " S" + season + (episode ? "E" + episode : "") : ""));
-    var subsPromise = fetchTitleSubtitles(mediaType, tmdbId, season, episode);
-    return fetchDetails(tmdbId, mediaType, season, episode).then(function (details) {
+    var detailsPromise = fetchDetails(tmdbId, mediaType, season, episode);
+    var subsPromise = fetchTitleSubtitles(mediaType, tmdbId, season, episode, function () {
+      return detailsPromise.then(function (d) {
+        if (!d) return "";
+        var show = d.show && typeof d.show === "object" ? d.show : null;
+        return (show && (show.title || show.name)) || d.title || "";
+      }, function () { return ""; });
+    });
+    return detailsPromise.then(function (details) {
       if (!details || details.playable === false || !Array.isArray(details.sources) || details.sources.length === 0) {
         console.log("[Dexter] No sources available");
         return [];
