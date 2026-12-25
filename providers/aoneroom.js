@@ -100,9 +100,11 @@
       return grabList(encodeURIComponent(title + " " + year));
     }).then(function (list) {
       var want = slugify(title);
+      var wantAlt = slugify(String(title || "").replace(/^the\s+/i, ""));
       if (!want) return [];
       list = list.filter(function (x) {
-        return x.slug === want || x.slug.indexOf(want + "-") === 0;
+        return x.slug === want || x.slug.indexOf(want + "-") === 0 ||
+          (wantAlt && (x.slug === wantAlt || x.slug.indexOf(wantAlt + "-") === 0));
       });
       if (!list.length) return [];
       list.sort(function (a, b) {
@@ -183,12 +185,18 @@
           var usable = [];
           var seenU = {};
           if (data) {
+            // Play kilitliyken sunucu filmin yerine 23 saniyelik fragmani doner;
+            // resolutions bos + kisa sureli akislar fragmandir, film sayma.
+            function isPreview(x) {
+              var d = Number(x && x.duration);
+              return isFinite(d) && d > 0 && d <= 30;
+            }
             (data.streams || []).forEach(function (x) {
               // 720p ve ustu cozunurlukler (480p ve alti elenir).
-              if (x && x.url && !seenU[x.url] && qRank(qFromRes(x.resolutions)) >= 2) { seenU[x.url] = 1; usable.push(x); }
+              if (x && x.url && !isPreview(x) && !seenU[x.url] && qRank(qFromRes(x.resolutions)) >= 2) { seenU[x.url] = 1; usable.push(x); }
             });
             (data.hls || []).forEach(function (x) {
-              if (x && x.url && !seenU[x.url] && qRank(qFromRes(x.resolutions)) >= 2) { seenU[x.url] = 1; x._hls = 1; usable.push(x); }
+              if (x && x.url && !isPreview(x) && !seenU[x.url] && qRank(qFromRes(x.resolutions)) >= 2) { seenU[x.url] = 1; x._hls = 1; usable.push(x); }
             });
           }
           if (!usable.length) return tryNext();
