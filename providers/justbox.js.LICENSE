@@ -1,0 +1,7 @@
+Copyright (C) 2026 eclipsia-404
+
+`providers/justbox.js` is redistributed under the GNU Affero General Public License, version 3 or (at your option) any later version (AGPL-3.0-or-later). The complete license text is in `../LICENSE-AGPL-3.0.txt` from the repository root; repository-level provenance is recorded in `THIRD_PARTY_NOTICES.md`.
+
+Original source: https://codefloe.com/eclipsia/nuvio-plugin-es5/src/branch/main/providers/mavonyx.js
+Source commit: 063f24ebe0eaa3a4373ed1563a3309f2f63d4bfed0c385103d89d300c533f20e
+The code was copied without changes; only its filename was changed.
