@@ -1,3 +1,28 @@
+/**
+ * tungtube - TungTube provider for Nuvio (media.tung.download)
+ * Flow: TMDB -> /api/streams (indexer + cache list) -> /api/play -> direct MP4/MKV
+ *       on v.tung.download, plus /api/title (IMDb id) -> /api/subs/search -> VTT.
+ *
+ * Site behaviour: /api/play serves an item directly when it is in the server's
+ * prepared set, otherwise it races the prepared files of that title and can answer
+ * with a lower quality than the one requested. A raced answer carries `raced`
+ * (the winning torrent's info_hash), so the actual item/quality is resolved from
+ * that hash first, the file name second. The returned file is verified against
+ * the requested title/year (from /api/title) and SxxExx; a known mismatch is
+ * retried on the same candidate (stale answers converge), then discarded.
+ * Quality buckets (4K / 1440p / 1080p) are resolved separately so every
+ * resolution >=1080p gets its own link when the server actually serves
+ * distinct files; raced answers are filed under their real quality, identical
+ * files are deduped, and a single lower-quality fallback is kept otherwise.
+ * If the cached pool yields nothing, a few uncached items are tried on demand
+ * (/api/play polling) within the same deadline; /api/title stays primary and
+ * TMDB is only a fallback when it answers nothing.
+ *
+ * Hermes-safe: Promise chains only, no async/await, no generators, no deps.
+ * 18 Aralik 2026 bot korumasi: /api/streams ve /api/play `tt_bp` gecis
+ * cerezi ister; /api/pass ile alinir, 403 `X-TT-Pass: renew` durumunda
+ * yenilenip istek bir kez tekrarlanir (bkz. ensurePass).
+ */
 (function () {
   "use strict";
 
@@ -56,37 +81,100 @@
     return tag;
   }
 
+  /* Site bot korumasi (18 Aralik 2026'dan beri): /api/streams ve /api/play
+     `tt_bp` gecis cerezini ister; cookie olmadan 403 + `X-TT-Pass: renew`
+     doner. Gecis /api/pass ile alinir, `tt_js=1` ile birlikte gonderilir.
+     (JustHub Kotlin TungTubeSource ile ayni akis.) */
+  var passCookie = null;
+  var passPromise = null;
+
+  function absorbCookiesFrom(res) {
+    try {
+      if (!res || !res.headers) return;
+      var arr = [];
+      if (typeof res.headers.getSetCookie === "function") arr = res.headers.getSetCookie() || [];
+      if (!arr.length && typeof res.headers.get === "function") {
+        var sc = res.headers.get("set-cookie");
+        if (sc) arr = String(sc).split(/,(?=\s*[A-Za-z0-9_-]+=)/);
+      }
+      for (var i = 0; i < arr.length; i++) {
+        var m = /tt_bp=([^;,\s]+)/.exec(String(arr[i]));
+        if (m) passCookie = m[1];
+      }
+    } catch (e) { /* yoksay */ }
+  }
+
+  function cookieHeader() {
+    return passCookie ? "tt_js=1; tt_bp=" + passCookie : "tt_js=1";
+  }
+
+  function ensurePass(force) {
+    if (!force && passCookie) return Promise.resolve(true);
+    if (!force && passPromise) return passPromise;
+    if (force) passCookie = null;
+    passPromise = fetchTimeout(BASE + "/api/pass", {
+      headers: {
+        "User-Agent": UA,
+        Referer: BASE + "/",
+        Accept: "application/json, text/plain, */*",
+        Cookie: "tt_js=1"
+      }
+    }, 8000).then(function (r) {
+      absorbCookiesFrom(r);
+      return !!(r && r.ok && passCookie);
+    }, function () { return false; }).then(function (ok) {
+      passPromise = null;
+      return ok;
+    });
+    return passPromise;
+  }
+
   function getJson(url, timeout) {
-    return fetchTimeout(url, {
-      headers: { "User-Agent": UA, Accept: "application/json", Referer: BASE + "/" },
-      cache: "no-store"
-    }, timeout).then(function (r) {
-      return r.ok ? r.json() : null;
-    }, function () { return null; }).catch(function () { return null; });
+    return ensurePass(false).then(function () { return attempt(false); });
+    function attempt(retried) {
+      return fetchTimeout(url, {
+        headers: { "User-Agent": UA, Accept: "application/json", Referer: BASE + "/", Cookie: cookieHeader() },
+        cache: "no-store"
+      }, timeout).then(function (r) {
+        absorbCookiesFrom(r);
+        if (!retried && r && r.status === 403) {
+          return ensurePass(true).then(function (ok) { return ok ? attempt(true) : null; });
+        }
+        return r.ok ? r.json() : null;
+      }, function () { return null; }).catch(function () { return null; });
+    }
   }
 
   function postJson(url, body, timeout) {
-    return fetchTimeout(url, {
-      method: "POST",
-      headers: {
-        "User-Agent": UA,
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        Referer: BASE + "/",
-        Origin: BASE
-      },
-      body: JSON.stringify(body)
-    }, timeout).then(function (r) {
-      var parsed = r.json().then(function (j) { return j; }, function () { return null; });
-      return parsed.then(function (j) {
-        if (!j || typeof j !== "object") return null;
-        if (!r.ok && j.detail) {
-          var msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail);
-          return { state: "error", message: msg };
+    return ensurePass(false).then(function () { return attempt(false); });
+    function attempt(retried) {
+      return fetchTimeout(url, {
+        method: "POST",
+        headers: {
+          "User-Agent": UA,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          Referer: BASE + "/",
+          Origin: BASE,
+          Cookie: cookieHeader()
+        },
+        body: JSON.stringify(body)
+      }, timeout).then(function (r) {
+        absorbCookiesFrom(r);
+        if (!retried && r && r.status === 403) {
+          return ensurePass(true).then(function (ok) { return ok ? attempt(true) : null; });
         }
-        return j;
-      });
-    }, function () { return null; }).catch(function () { return null; });
+        var parsed = r.json().then(function (j) { return j; }, function () { return null; });
+        return parsed.then(function (j) {
+          if (!j || typeof j !== "object") return null;
+          if (!r.ok && j.detail) {
+            var msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail);
+            return { state: "error", message: msg };
+          }
+          return j;
+        });
+      }, function () { return null; }).catch(function () { return null; });
+    }
   }
 
   function qFromText(value) {
