@@ -715,6 +715,9 @@ function getStreams(tmdbId, mediaType, season, episode) {
         var signCookie = stream.signCookie ? String(stream.signCookie) : "";
         var resolvedUrl = extractManifestUrlFromCookie(signCookie) || originalUrl;
         if (!/^https?:\/\//i.test(resolvedUrl) || isPlaceholderStream(resolvedUrl, originalUrl)) return null;
+        // Kilitli akis (reklam kilidi acilmamis) 23 sn'lik fragmani doner; film sayma.
+        var durS = Number(stream.duration);
+        if (isFinite(durS) && durS > 0 && durS <= 30) return null;
 
         var headers = copyObject(baseHeaders);
         if (signCookie) {
@@ -986,7 +989,7 @@ module.exports = {
     getStreams: getStreams,
     onSettings: function () {
         var always = ["Original", "English Dub"];
-        var enabledByDefault = ["Hindi Dub"];
+        var enabledByDefault = ["Hindi Dub", "Turkish Dub"];
         var labels = [
             "Original",
             "Arabic Dub", "Bengali Dub", "English Dub", "Español [Latino]", "French Dub",
@@ -1001,8 +1004,8 @@ module.exports = {
                 type: "toggle",
                 key: "subtitles",
                 label: "Subtitles",
-                defaultValue: false,
-                description: "Subtitles for each audio track [Default & Recommended: Disabled]"
+                defaultValue: true,
+                description: "Subtitles for each audio track [Default & Recommended: Enabled]"
             },
             { type: "header", label: "Resolutions" },
             { type: "info", label: "Only the enabled resolutions are returned. Anything below 720p is always removed." },
