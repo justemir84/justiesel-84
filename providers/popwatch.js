@@ -132,7 +132,7 @@
   }
 
   function mediaInfoFromMaster(txt) {
-    var out = { audio: [], subs: [] };
+    var out = { audio: [], subs: [], subTracks: [] };
     if (!txt) return out;
     var re = /#EXT-X-MEDIA:TYPE=(AUDIO|SUBTITLES)([^\n]*)/g;
     var m;
@@ -141,8 +141,53 @@
       if (!nm) continue;
       var arr = m[1] === "AUDIO" ? out.audio : out.subs;
       if (arr.indexOf(nm[1]) === -1) arr.push(nm[1]);
+      if (m[1] === "SUBTITLES") {
+        var uri = (m[2].match(/URI="([^"]+)"/) || [])[1] || "";
+        var lang = (m[2].match(/LANGUAGE="([^"]+)"/) || [])[1] || "";
+        if (uri) out.subTracks.push({ name: nm[1], lang: lang, uri: uri });
+      }
     }
     return out;
+  }
+
+  function resolveAgainst(baseUrl, ref) {
+    if (!ref) return "";
+    if (/^https?:\/\//i.test(ref)) return ref;
+    var m = String(baseUrl || "").match(/^(https?:\/\/[^\/]+)/i);
+    var origin = m ? m[1] : VIDBOLT;
+    if (ref.charAt(0) === "/") return origin + ref;
+    var dir = String(baseUrl || "").replace(/\/[^\/]*$/, "/");
+    return dir + ref;
+  }
+
+  // Master'a gomulu altyazilari coz: ayni master'dan geldikleri icin video ile
+  // birebir senkronludur (disardan eklenen jenerik altyazilardan guvenilir).
+  function attachEmbeddedSubs(streams) {
+    return pAll((streams || []).map(function (st) {
+      var tracks = st._subTracks || [];
+      delete st._subTracks;
+      if (!tracks.length) return Promise.resolve(st);
+      var jobs = tracks.slice(0, MAX_SUBS).map(function (t) {
+        var abs = resolveAgainst(st.url, t.uri);
+        return subVttUrl({ uri: abs, lang: t.name, referer: VIDBOLT + "/" }).then(function (v) {
+          if (!v) return null;
+          return {
+            url: v.url,
+            lang: v.lang,
+            _tr: /turk/i.test(t.name) || /^(tr|tur)$/i.test(t.lang || "")
+          };
+        });
+      });
+      return pAll(jobs).then(function (res) {
+        var subs = res.filter(function (x) { return x.ok && x.v; }).map(function (x) { return x.v; });
+        subs.sort(function (a, b) { return (b._tr ? 1 : 0) - (a._tr ? 1 : 0); });
+        subs.forEach(function (s) { delete s._tr; });
+        if (subs.length) st.subtitles = subs;
+        return st;
+      });
+    })).then(function (res) {
+      return res.filter(function (x) { return x.ok; }).map(function (x) { return x.v; });
+    });
   }
 
   // Master icindeki en yuksek goruntu yuksekligi (orn. stray "Auto"
@@ -221,6 +266,7 @@
             lang: lang,
             audio: mi.audio,
             subs: mi.subs,
+            subTracks: mi.subTracks || [],
             server: srv,
             maxH: masterMaxHeight(x.master || ""),
             i: out.length
@@ -256,6 +302,7 @@
         type: it.kind === "mp4" ? "mp4" : "hls",
         headers: { Referer: VIDBOLT + "/", "User-Agent": UA },
         subtitles: [],
+        _subTracks: it.subTracks || [],
         provider: "popwatch"
       };
     }
@@ -341,7 +388,8 @@
       PREFERS.forEach(function (p) { tasks.push(vidboltResolve(qs + "&prefer=" + p, tok)); });
       return pAll(tasks);
     }).then(function (results) {
-      return build(collect(results));
+      var picked = build(collect(results));
+      return attachEmbeddedSubs(picked);
     });
   }
 
@@ -379,7 +427,9 @@
   }
 
   function subVttUrl(sub) {
-    return fetchTimeout(sub.uri, { headers: { "User-Agent": UA, Accept: "*/*" } })
+    var hdrs = { "User-Agent": UA, Accept: "*/*" };
+    if (sub.referer) hdrs.Referer = sub.referer;
+    return fetchTimeout(sub.uri, { headers: hdrs })
       .then(function (r) { return r.ok ? r.text() : ""; }, function () { return ""; })
       .then(function (txt) {
         var m = String(txt || "").match(/https?:\/\/[^\s"']+/);
@@ -589,6 +639,93 @@
     }, function () { return []; });
   }
 
+  // --- Dexter üzerinden TR altyazı yedeği (senkron sıralı) -------------------
+  // Gömülü/cinezo altyazısında TR yoksa Dexter listesi çekilir; sıralama
+  // dexterpw.js ile aynı senkron kurallarına göredir: fps (23.976 önde,
+  // 25 PAL geride) + sürüm tipi (BluRay/WEB önde) + rank/indirme.
+  var DEXTER = "https://dexter.pw";
+
+  function dexFpsPenalty(f) {
+    var fps = Number(f && f.fps);
+    if (!isFinite(fps) || fps <= 0) return 1;
+    if (Math.abs(fps - 23.976) < 0.1 || Math.abs(fps - 24) < 0.1) return 0;
+    if (Math.abs(fps - 25) < 0.1) return 3;
+    return 4;
+  }
+
+  function dexReleasePenalty(f) {
+    var r = String((f && f.release) || "").toLowerCase();
+    if (!r) return 1;
+    if (/cam|ts|telesync|hdcam|hdts/.test(r)) return 4;
+    if (/bluray|blu-ray|bdrip|brrip|web-dl|webdl|webrip|web\s/.test(r)) return 0;
+    if (/hdtv|pdtv/.test(r)) return 1;
+    if (/dvdrip|dvd|bdscr|webscr/.test(r)) return 2;
+    return 1;
+  }
+
+  function dexTitlePenalty(f, coreTokens) {
+    if (!coreTokens || !coreTokens.length) return 0;
+    var relTokens = String((f && f.release) || "").toLowerCase().split(/[^a-z0-9]+/).filter(function (w) { return w !== ""; });
+    var hit = false;
+    for (var i = 0; i < coreTokens.length; i++) {
+      if (relTokens.indexOf(coreTokens[i]) !== -1) { hit = true; break; }
+    }
+    var pen = hit ? 0 : 6;
+    var sequels = ["reloaded", "revolutions", "awakening", "resurrections", "reckoning", "fallout", "aftermath", "retribution", "legacy", "return", "returns", "goodbye", "part", "chapter", "volume"];
+    for (var j = 0; j < sequels.length; j++) {
+      if (relTokens.indexOf(sequels[j]) !== -1 && coreTokens.indexOf(sequels[j]) === -1) pen += 6;
+    }
+    return pen;
+  }
+
+  function dexSubCompare(a, b) {
+    var af = (a.forced || a.machine) ? 1 : 0;
+    var bf = (b.forced || b.machine) ? 1 : 0;
+    if (af !== bf) return af - bf;
+    var ap = dexFpsPenalty(a) * 10 + dexReleasePenalty(a) + (Number(a._titlePenalty) || 0) * 10;
+    var bp = dexFpsPenalty(b) * 10 + dexReleasePenalty(b) + (Number(b._titlePenalty) || 0) * 10;
+    if (ap !== bp) return ap - bp;
+    var ar = Number(a.rank) || 0, br = Number(b.rank) || 0;
+    if (ar !== br) return br - ar;
+    return (Number(b.downloads) || 0) - (Number(a.downloads) || 0);
+  }
+
+  function dexterTrSubs(tmdbId, isTv, s, e, titleText) {
+    var path = isTv ? "tv/" + tmdbId + "/" + s + "/" + e : "movie/" + tmdbId;
+    return fetchTimeout(DEXTER + "/api/subs/list/" + path, {
+      headers: { "User-Agent": UA, Accept: "application/json", Referer: DEXTER + "/" }
+    }, 8000).then(function (r) { return r.ok ? r.json() : null; }, function () { return null; }).then(function (j) {
+      var files = (j && j.files) || [];
+      var stop = { the: 1, and: 1, of: 1, a: 1, an: 1, in: 1, on: 1, to: 1 };
+      var coreTokens = String(titleText || "").toLowerCase().split(/[^a-z0-9]+/).filter(function (w) {
+        return w.length >= 3 && !stop[w] && !/^\d{4}$/.test(w) && !/^s\d+e\d+$/.test(w);
+      });
+      var tr = files.filter(function (f) {
+        return f && f.id && !f.otherTitle &&
+          (/^(tr|tur)$/i.test(String(f.lang || "")) || /turk/i.test(String(f.label || "")));
+      });
+      tr.forEach(function (f) { f._titlePenalty = dexTitlePenalty(f, coreTokens); });
+      tr.sort(dexSubCompare);
+      return tr.slice(0, 4).map(function (f) {
+        var rel = String(f.release || "").replace(/[._]+/g, " ").replace(/\s+/g, " ").trim();
+        return {
+          url: DEXTER + "/api/subs/file/" + path + "/" + encodeURIComponent(String(f.id)) + ".vtt",
+          language: "tr",
+          lang: "tr",
+          name: (String(f.label || "Türkçe") + (rel ? " — " + rel.slice(0, 42) : "")).slice(0, 72),
+          headers: { Referer: DEXTER + "/", "User-Agent": UA }
+        };
+      });
+    }, function () { return []; });
+  }
+
+  function hasTurkishSub(st) {
+    return (st.subtitles || []).some(function (x) {
+      var t = String((x && (x.language || x.lang || x.name)) || "").toLowerCase();
+      return t === "tr" || t === "tur" || t.indexOf("turk") !== -1 || t.indexOf("türk") !== -1;
+    });
+  }
+
   // --- Ana akis --------------------------------------------------------------
 
   function applyDisplay(streams, display) {
@@ -644,10 +781,24 @@
         });
       });
     }).then(function (out) {
-      // Siralama vidboltStreams/build icinde yapilir (orijinal dil + kalite).
       out = out.slice(0, MAX_STREAMS);
-      console.log(tag + " Found " + out.length + " streams");
-      return out;
+      var needsTr = out.length && out.some(function (st) { return !hasTurkishSub(st); });
+      var finish = function () {
+        console.log(tag + " Found " + out.length + " streams");
+        return out;
+      };
+      if (!needsTr) return finish();
+      return displayP.then(function (display) {
+        return dexterTrSubs(tmdbId, isTv, s, e, display);
+      }).then(function (tr) {
+        if (tr.length) {
+          out.forEach(function (st) {
+            if (!hasTurkishSub(st)) st.subtitles = tr.concat(st.subtitles || []);
+          });
+          console.log(tag + " Dexter TR subs attached: " + tr.length);
+        }
+        return finish();
+      }, function () { return finish(); });
     }).catch(function (err) {
       console.log(tag + " Error: " + (err && err.message));
       return [];
