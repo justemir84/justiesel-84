@@ -1,6 +1,6 @@
 {
   "name": "Justelemir",
-  "version": "2.7.2",
+  "version": "2.7.3",
   "description": "Dexter.pw, KMMovies, YTS, VidCloud, NetMirror, PopWatch, Vidlove, VidRift, VidBolt, ThugTV, 123Movies, VixSrc, VidRock, 4KHDHub, 4KHD Club, MoviesDrive, UHDMovies, TungTube, Koddo, JustBox sağlayıcıları",
   "scrapers": [
     {
@@ -74,7 +74,7 @@
     {
       "id": "justnet",
       "name": "JustNet",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "description": "NetMirror  TMDB ID ile film ve dizi akışları (720p+), çoklu dilde ses varyantları ve kaynakta varsa altyazılar",
       "filename": "providers/justnet.js",
       "supportedTypes": [
@@ -116,7 +116,7 @@
     {
       "id": "popwatch",
       "name": "PopWatch",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "description": "Kendi scraper ağı (7 kaynak); film + dizi, SRT altyazı",
       "filename": "providers/popwatch.js",
       "supportedTypes": [
@@ -400,7 +400,7 @@
     {
       "id": "justbox",
       "name": "JustBox",
-      "version": "1.7.0",
+      "version": "1.7.1",
       "author": "Eclipsia",
       "description": "MovieBox altyapısı; film ve dizi, 2160p'ye kadar, çoklu ses ve altyazı",
       "filename": "providers/justbox.js",
@@ -420,6 +420,27 @@
         "hi",
         "bn"
       ]
+    },
+    {
+      "id": "vidly",
+      "name": "Vidly",
+      "version": "1.0.0",
+      "description": "Vidly.pro Edge (TR dublaj tespiti) ve Zephyr (4K varyant) sunuculari; senkron TR altyazi",
+      "filename": "providers/vidly.js",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "enabled": true,
+      "hasSettings": false,
+      "formats": [
+        "m3u8"
+      ],
+      "contentLanguage": [
+        "tr",
+        "en"
+      ],
+      "logo": "https://www.google.com/s2/favicons?domain=vidly.pro&sz=128"
     }
   ]
 }
