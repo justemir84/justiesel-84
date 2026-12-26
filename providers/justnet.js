@@ -333,6 +333,10 @@
       headers: {
         "User-Agent": H5_UA,
         "Accept": "application/json",
+        "Origin": "https://123moviesfree.club",
+        // Basliksiz istekte aoneroom herkese 23 sn'lik onizleme dosyasi veriyor;
+        // site JS'i "everyday" + U+00A0 gonderiyor.
+        "x-fetch-thief": "everyday\u00A0",
         "Referer": MEDIA_REFERER + "movies/" + detailPath
       }
     }).then(function (payload) {
@@ -366,6 +370,8 @@
       headers: {
         "User-Agent": H5_UA,
         "Accept": "application/json",
+        "Origin": "https://123moviesfree.club",
+        "x-fetch-thief": "everyday\u00A0",
         "Referer": MEDIA_REFERER + "movies/" + detailPath
       }
     }).then(function (payload) {
@@ -481,6 +487,18 @@
         var refs = list(embed.cr && embed.cr.c);
         if (!refs.length && variants && variants.defaultSubjectId && variants.defaultDetailPath) {
           refs = [{ sid: variants.defaultSubjectId, dp: variants.defaultDetailPath }];
+        }
+        // Orijinal Ses varyantini yedek referans ekle: cr/default Hintce dublaj
+        // konusuna isaret ediyorsa (yalniz 480p) orijinal konu kaciyordu.
+        var allVariants = list(variants && variants.variants);
+        for (var vi = 0; vi < allVariants.length; vi++) {
+          var vv = allVariants[vi];
+          if (!vv || vv.isOriginal !== true || !vv.dubSubjectId || !vv.detailPath) continue;
+          var exists = false;
+          for (var ri = 0; ri < refs.length; ri++) {
+            if (refs[ri] && String(refs[ri].sid) === String(vv.dubSubjectId)) { exists = true; break; }
+          }
+          if (!exists) refs.push({ sid: vv.dubSubjectId, dp: vv.detailPath });
         }
         originalTask = resolveRefs(refs, "", isTv, seasonNo, episodeNo);
       }
