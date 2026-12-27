@@ -13,6 +13,9 @@
  *   - Eski net78.cc / net79.cc aynalari kapandi; guncel aynalar sirayla denenir.
  *   - embed-tmdb artik mode:"none" + cr donduruyor; akis aoneroom play ucundan alinir.
  *   - play/caption istegi Referer: https://123moviesfree.club/movies/{detailPath} ister.
+ *   - play/caption istegi "x-fetch-thief: everyday + U+00A0" basligi ister. OkHttp
+ *     tabanli Nuvio runtime'i non-ASCII baslik degerini reddettigi icin bu iki istek
+ *     H5_PROXIES uzerinden gonderilir; proxy basligi sunucu tarafinda ekler.
  *   - Medya (bcdnxw.hakunaymatata.com) Referer: https://123moviesfree.club/ ister (yoksa 429).
  *   - Filmlerde se/ep gonderilmez; dizilerde &se=&ep= zorunlu.
  *   - ES5/Promise (Hermes/QuickJS uyumlu): const/let, arrow, async/await, backtick yok.
@@ -25,6 +28,10 @@
   var NM_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Mobile Safari/537.36";
   var H5_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
   var H5_API = "https://h5-api.aoneroom.com/wefeed-h5api-bff";
+  var H5_PROXIES = [
+    "https://justnet-h5-vercel.vercel.app/api/h5",
+    "https://justnet-h5-vercel-eu.vercel.app/api/h5"
+  ];
   var MEDIA_REFERER = "https://123moviesfree.club/";
   var STREAM_HEADERS = {
     "User-Agent": H5_UA,
@@ -324,22 +331,64 @@
     return out;
   }
 
+  // Dogrudan aoneroom istegi icin basliklar. "x-fetch-thief" degeri "everyday" +
+  // U+00A0; basliksiz istekte aoneroom herkese 23 sn'lik onizleme dosyasi verir.
+  function directH5Headers(detailPath) {
+    return {
+      "User-Agent": H5_UA,
+      "Accept": "application/json",
+      "Origin": "https://123moviesfree.club",
+      "x-fetch-thief": "everyday\u00A0",
+      "Referer": MEDIA_REFERER + "movies/" + detailPath
+    };
+  }
+
+  // aoneroom play/download/caption JSON'unu once H5_PROXIES uzerinden alir.
+  // Istemci istekleri tamamen ASCII basliklarla cikar; non-ASCII "x-fetch-thief"
+  // degerini proxy upstream'e ekler. Proxy'ler erisilemezse dogrudan denenir.
+  function fetchH5(op, params, directUrl, detailPath) {
+    var query = "op=" + encodeURIComponent(op);
+    for (var key in params) {
+      if (!Object.prototype.hasOwnProperty.call(params, key)) continue;
+      var value = params[key];
+      if (value == null || value === "") continue;
+      query += "&" + key + "=" + encodeURIComponent(String(value));
+    }
+    var index = 0;
+
+    function tryProxy() {
+      if (index >= H5_PROXIES.length) return Promise.resolve(null);
+      var proxyBase = H5_PROXIES[index];
+      index += 1;
+      return fetchJson(proxyBase + "?" + query, {
+        headers: { "Accept": "application/json" }
+      }).then(function (payload) {
+        if (payload && payload.code === 0) return payload;
+        return tryProxy();
+      });
+    }
+
+    return tryProxy().then(function (payload) {
+      if (payload) return payload;
+      return Promise.resolve().then(function () {
+        return fetchJson(directUrl, { headers: directH5Headers(detailPath) });
+      }).catch(function () {
+        return null;
+      });
+    });
+  }
+
   function fetchCaptions(subjectId, detailPath, mediaId) {
     if (!mediaId) return Promise.resolve([]);
-    var url = H5_API + "/subject/caption?format=MP4&id=" + encodeURIComponent(mediaId) +
+    var directUrl = H5_API + "/subject/caption?format=MP4&id=" + encodeURIComponent(mediaId) +
       "&subjectId=" + encodeURIComponent(subjectId) +
       "&detailPath=" + encodeURIComponent(detailPath);
-    return fetchJson(url, {
-      headers: {
-        "User-Agent": H5_UA,
-        "Accept": "application/json",
-        "Origin": "https://123moviesfree.club",
-        // Basliksiz istekte aoneroom herkese 23 sn'lik onizleme dosyasi veriyor;
-        // site JS'i "everyday" + U+00A0 gonderiyor.
-        "x-fetch-thief": "everyday\u00A0",
-        "Referer": MEDIA_REFERER + "movies/" + detailPath
-      }
-    }).then(function (payload) {
+    return fetchH5("caption", {
+      format: "MP4",
+      id: mediaId,
+      subjectId: subjectId,
+      detailPath: detailPath
+    }, directUrl, detailPath).then(function (payload) {
       var captions = list(payload && payload.data && payload.data.captions);
       var out = [];
       var seen = {};
@@ -363,18 +412,15 @@
   // NetMirror embed'in verdigi subjectId/detailPath ile aoneroom play ucundan akis cozer.
   function resolvePlay(subjectId, detailPath, language, isTv, season, episode) {
     if (!subjectId || !detailPath) return Promise.resolve([]);
-    var url = H5_API + "/subject/play?subjectId=" + encodeURIComponent(subjectId) +
+    var directUrl = H5_API + "/subject/play?subjectId=" + encodeURIComponent(subjectId) +
       "&detailPath=" + encodeURIComponent(detailPath) +
       (isTv ? "&se=" + encodeURIComponent(season) + "&ep=" + encodeURIComponent(episode) : "");
-    return fetchJson(url, {
-      headers: {
-        "User-Agent": H5_UA,
-        "Accept": "application/json",
-        "Origin": "https://123moviesfree.club",
-        "x-fetch-thief": "everyday\u00A0",
-        "Referer": MEDIA_REFERER + "movies/" + detailPath
-      }
-    }).then(function (payload) {
+    return fetchH5("play", {
+      subjectId: subjectId,
+      detailPath: detailPath,
+      se: isTv ? season : "",
+      ep: isTv ? episode : ""
+    }, directUrl, detailPath).then(function (payload) {
       var streams = extractAoneroomStreams(payload, language);
       if (!streams.length) return [];
       var mediaId = streams[0]._mediaId;
