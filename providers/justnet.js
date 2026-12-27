@@ -1,5 +1,5 @@
 /**
- * JustNet - NetMirror (netmirror.ltd / netmirrors.vip / netmirror.film) saglayicisi - Nuvio
+ * JustNet
  *
  * Akis:
  *   /watch-tmdb/{tmdb} -> player-config data-et token
