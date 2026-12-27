@@ -1,9 +1,9 @@
-## Yasal Uyarı
+## Legal Disclaimer
 
-Bu depo, eğitim ve araştırma amaçlı olarak hazırlanmış olup **hiçbir şekilde telif haklı içerik barındırmaz, depolamaz veya dağıtmaz**. Depo yalnızca, herkese açık web sitelerinde bulunan kaynak bağlantılarını listeler ve bu bağlantıların erişilebilir olup olmadığını kontrol eder.
+This repository has been prepared for educational and research purposes and **in no way contains, stores, or distributes copyrighted content**. The repository only lists source links found on publicly accessible websites and checks whether those links are reachable.
 
-Sağlayıcılar (provider'lar) tarafından döndürülen tüm bağlantılar, ilgili üçüncü taraf sitelerden elde edilen verilerden oluşur. Bu depo veya geliştiricisi, bu sitelerin içeriklerinden, erişilebilirliğinden veya yasal statüsünden sorumlu değildir. Kullanıcılar, erişim sağladıkları içeriklerin kendi bölgelerindeki telif hakları ve ilgili mevzuata uygunluğunu kontrol etmekle yükümlüdür.
+All links returned by the providers (providers) consist of data obtained from the relevant third-party sites. This repository and its developer are not responsible for the content, accessibility, or legal status of these sites. Users are obliged to check that the content they access complies with copyright law and related legislation in their own region.
 
-Bu yazılımı kullanarak, kullanımınızın bulunduğunuz yerin yasalarına uygun olmasından **siz** sorumlusunuz. Telif hakları ihlali, dijital telif hakları yönetimi (DRM) aşma veya ilgili mevzuata aykırı kullanım durumlarında tüm yasal sorumluluk kullanıcıya aittir. Geliştirici, bu tür kullanımlardan kaynaklanan hiçbir zarar, kayıp veya hukuki sonuçtan sorumlu tutulamaz.
+By using this software, **you** are responsible for ensuring that your use complies with the laws of the place where you are located. In cases of copyright infringement, circumvention of digital rights management (DRM), or use contrary to applicable legislation, all legal responsibility belongs to the user. The developer cannot be held liable for any damage, loss, or legal consequence arising from such use.
 
-Bu depodaki kod ve yapılandırma dosyaları, yalnızca teknik araştırma ve öğrenme amacıyla paylaşılmıştır. Herhangi bir ticari kullanım, yeniden dağıtım veya değiştirilmiş sürümün yayınlanması durumunda, orijinal lisans koşullarına uyulması gerekmektedir.
+The code and configuration files in this repository are shared solely for technical research and learning purposes. In the event of any commercial use, redistribution, or publication of a modified version, the original license terms must be complied with.
