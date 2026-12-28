@@ -1,6 +1,6 @@
 {
   "name": "Justelemir",
-  "version": "2.7.6",
+  "version": "2.7.7",
   "description": "Dexter.pw, KMMovies, YTS, VidCloud, NetMirror, PopWatch, Vidlove, VidRift, VidBolt, ThugTV, 123Movies, VixSrc, VidRock, 4KHDHub, 4KHD Club, MoviesDrive, UHDMovies, TungTube, Koddo, JustBox sağlayıcıları",
   "scrapers": [
     {
@@ -95,7 +95,7 @@
     {
       "id": "soryn",
       "name": "NetMirror",
-      "version": "3.4.1",
+      "version": "3.4.2",
       "description": "NetMirror otp.php usertoken ile imzalı HLS master, film ve dizi. İmzasız isteklerde sunucunun döndürdüğü abuse videosu in=unknown kontrolüyle elenir.",
       "filename": "providers/soryn.js",
       "supportedTypes": [
