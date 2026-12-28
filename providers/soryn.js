@@ -1,22 +1,28 @@
 /*
- * NetMirror (net11.cc/NewTV) — Eclipsia soryn uyarlaması.
- * KRİTİK: player.php öncesi otp.php adımı şart. otp=111111 (base64 MTExMTEx)
- * ile usertoken alınır, player.php bu token'la çağrılır. Token'sız çağrıda
- * sunucu status:"otp" + imzasız link döner; master da in=unknown ile
- * 600 sn'lik abuse videosuna (files/220884) düşer. Bu yüzden
- * hasValidStreamToken + status kontrolü kaldırılmamalı; token/link
- * geçersizse stream döndürme. justnet.js ile karıştırma: o net78.cc
- * üzerinden MovieBox subject kataloğudur, bu dosya NewTV hattıdır.
+ * NetMirror (tv.imgcdn.kim/newtv) — upstream: eclipsia/nuvio-plugin-es5 (888cfccbdf).
+ * KRITIK: player.php oncesi otp.php adimi sart; otp=111111 ile usertoken alinir,
+ * player.php bu token'la cagrilir. Token'siz cagrida sunucu status:"otp" + imzasiz
+ * link doner ve master 600 sn'lik abuse videosuna duser; status/hasValidStreamToken
+ * kontrolleri kaldirilmamali. Asagidaki Turkce ses blogu yerel eklentidir (master
+ * playlist'teki ses track'lerine bakip Turkce sesi etiketler/one alir); upstream'de yok.
  */
 function getStreams(tmdbId, mediaType, season, episode) {
-    var BASE_URL = "https://tv.imgcdn.kim/newtv/";
+    var PROVIDER = "NetMirror";
+    var BASE_URL = "https://tv.imgcdn.kim/newtv";
     var TMDB_API = "https://api.themoviedb.org/3";
     var TMDB_KEY = (typeof TMDB_API_KEY !== "undefined" && TMDB_API_KEY) || "307b7b8ef035c6aa336900aef4e203bd";
+    var USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36";
+    var API_UA = "Mozilla/5.0 (X11; Linux x86_64; rv:161.0) Gecko/20100101 Firefox/161.0 /OS.GatuNewTV v1.0";
     var IS_TV = typeof setTimeout === "undefined" && typeof TextEncoder === "undefined" && typeof crypto === "undefined";
-    var A_UA = "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0 /OS.GatuNewTV v1.0";
-    var S_UA = "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0";
+    var IS_SMART = String(fetch).indexOf("__nuvioNativeFetch") !== -1;
+    var BLOCKING = IS_TV && !IS_SMART;
+    var HEADERS = {
+        "x-requested-with": "NetmirrorNewTV v1.0",
+        "User-Agent": API_UA,
+        "Accept": "application/json"
+    };
     var REFERER = "https://net52.cc";
-    var PLTFRMS = [
+    var SOURCES = [
         { ott: "nf", label: "Netflix" },
         { ott: "pv", label: "Prime Video" },
         { ott: "hs", label: "Disney+ Hotstar" }
@@ -26,17 +32,46 @@ function getStreams(tmdbId, mediaType, season, episode) {
     if (mediaType === "series" || mediaType === "show" || mediaType === "other") mediaType = "tv";
 
     function runAll(list, fn) {
-        if (!IS_TV) {
-            return Promise.all(list.map(function (item) {
-                return Promise.resolve().then(function () { return fn(item); }).then(null, function () { return null; });
-            }));
+        var results = new Array(list.length);
+        var next = 0;
+        var workers = [];
+        var width = BLOCKING ? 1 : IS_SMART ? 4 : list.length;
+
+        function worker() {
+            var i = next;
+            if (i >= list.length) return Promise.resolve();
+            next += 1;
+            return Promise.resolve()
+                .then(function () { return fn(list[i]); })
+                .then(function (r) { results[i] = r; }, function () { results[i] = null; })
+                .then(worker);
         }
-        var results = [];
-        return list.reduce(function (chain, item) {
-            return chain
-                .then(function () { return fn(item); })
-                .then(function (r) { results.push(r); }, function () { results.push(null); });
-        }, Promise.resolve()).then(function () { return results; });
+
+        while (workers.length < width && workers.length < list.length) workers.push(worker());
+        return Promise.all(workers).then(function () { return results; });
+    }
+
+    function buildQuery() {
+        var isTv = mediaType === "tv";
+        if (!/^\d+$/.test(String(tmdbId))) return null;
+        if (!isTv && mediaType !== "movie") return null;
+        if (isTv && (season == null || episode == null)) return null;
+        return {
+            type: mediaType,
+            id: String(tmdbId),
+            season: isTv ? parseInt(season, 10) : null,
+            episode: isTv ? parseInt(episode, 10) : null
+        };
+    }
+
+    function fetchJson(url, headers) {
+        return Promise.resolve().then(function () {
+            return fetch(url, { headers: headers || HEADERS });
+        }).then(function (res) {
+            return res.ok ? res.json() : null;
+        }).then(null, function () {
+            return null;
+        });
     }
 
     function toQueryString(params) {
@@ -45,51 +80,18 @@ function getStreams(tmdbId, mediaType, season, episode) {
         }).join("&");
     }
 
-    function request(route, ott, params, extraHeaders) {
-        var headers = {
-            "x-requested-with": "NetmirrorNewTV v1.0",
-            "User-Agent": A_UA,
-            "Accept": "application/json"
-        };
-        if (ott) headers.ott = ott;
-        if (extraHeaders) {
-            Object.keys(extraHeaders).forEach(function (key) {
-                headers[key] = extraHeaders[key];
+    function fetchApi(route, ott, params, extraHeaders) {
+        var headers = {};
+        [HEADERS, ott ? { ott: ott } : {}, extraHeaders || {}].forEach(function (set) {
+            Object.keys(set).forEach(function (key) {
+                headers[key] = set[key];
             });
-        }
-        var query = params ? "?" + toQueryString(params) : "";
-        return fetch(BASE_URL + route + query, { headers: headers }).then(function (response) {
-            if (!response.ok) return null;
-            return response.json();
-        }).then(null, function () {
-            return null;
         });
+        return fetchJson(BASE_URL + "/" + route + (params ? "?" + toQueryString(params) : ""), headers);
     }
 
-    function base64Decode(input) {
-        var alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        var data = String(input).replace(/[\t\n\f\r ]/g, "");
-        if (data.length % 4 === 0) data = data.replace(/==?$/, "");
-        if (data.length % 4 === 1 || /[^A-Za-z0-9+\/]/.test(data)) throw new Error("Invalid base64");
-        var out = "";
-        var buffer = 0;
-        var bits = 0;
-        for (var i = 0; i < data.length; i++) {
-            buffer = (buffer << 6) | alphabet.indexOf(data.charAt(i));
-            bits += 6;
-            if (bits === 24) {
-                out += String.fromCharCode((buffer >> 16) & 255, (buffer >> 8) & 255, buffer & 255);
-                buffer = 0;
-                bits = 0;
-            }
-        }
-        if (bits === 12) out += String.fromCharCode((buffer >> 4) & 255);
-        if (bits === 18) out += String.fromCharCode((buffer >> 10) & 255, (buffer >> 2) & 255);
-        return out;
-    }
-
-    function getUserToken() {
-        return request("otp.php", null, null, { otp: base64Decode("MTExMTEx") }).then(function (data) {
+    function fetchUserToken() {
+        return fetchApi("otp.php", null, null, { otp: "111111" }).then(function (data) {
             if (data && data.status === "ok" && data.usertoken) return String(data.usertoken);
             return "";
         });
@@ -111,19 +113,20 @@ function getStreams(tmdbId, mediaType, season, episode) {
 
     function fetchTmdbInfo(id, type) {
         var isMovie = type === "movie";
-        return fetch(TMDB_API + "/" + (isMovie ? "movie" : "tv") + "/" + id + "?api_key=" + encodeURIComponent(TMDB_KEY)).then(function (response) {
-            if (!response.ok) return null;
-            return response.json().then(function (data) {
-                var title = isMovie ? data.title : data.name;
-                var originalTitle = isMovie ? data.original_title : data.original_name;
-                var titles = [];
-                if (title) titles.push(title);
-                if (originalTitle && originalTitle !== title) titles.push(originalTitle);
-                return {
-                    titles: titles,
-                    year: parseInt(String(data.release_date || data.first_air_date || "").slice(0, 4), 10) || null
-                };
-            });
+        return fetchJson(TMDB_API + "/" + (isMovie ? "movie" : "tv") + "/" + id + "?api_key=" + encodeURIComponent(TMDB_KEY), {
+            "User-Agent": USER_AGENT,
+            "Accept": "application/json"
+        }).then(function (data) {
+            if (!data) return null;
+            var title = isMovie ? data.title : data.name;
+            var originalTitle = isMovie ? data.original_title : data.original_name;
+            var titles = [];
+            if (title) titles.push(title);
+            if (originalTitle && originalTitle !== title) titles.push(originalTitle);
+            return {
+                titles: titles,
+                year: parseInt(String(data.release_date || data.first_air_date || "").slice(0, 4), 10) || null
+            };
         }).then(null, function () {
             return null;
         });
@@ -150,7 +153,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
         function searchStep(i) {
             if (i >= info.titles.length) return Promise.resolve();
             var title = info.titles[i];
-            return request("search.php", ott, { s: title }).then(function (data) {
+            return fetchApi("search.php", ott, { s: title }).then(function (data) {
                 if (!data && i === 0) return;
                 var results = data && Array.isArray(data.searchResult) ? data.searchResult : [];
                 var expectedTitle = normalizeTitle(title);
@@ -168,7 +171,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
 
         function postStep(list, i) {
             if (i >= list.length) return Promise.resolve(null);
-            return request("post.php", ott, { id: list[i].id }).then(function (post) {
+            return fetchApi("post.php", ott, { id: list[i].id }).then(function (post) {
                 if (!post && i === 0) return null;
                 if (!post || post.type !== expectedType) return postStep(list, i + 1);
                 if (!isYearMatch(post, info.year)) return postStep(list, i + 1);
@@ -202,7 +205,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
 
         function pageStep(page) {
             if (page > 12) return Promise.resolve(null);
-            return request("episodes.php", ott, { id: targetSeason.id, page: String(page) }).then(function (data) {
+            return fetchApi("episodes.php", ott, { id: targetSeason.id, page: String(page) }).then(function (data) {
                 if (!data) return null;
                 var episodes = Array.isArray(data.episodes) ? data.episodes : [];
                 for (var j = 0; j < episodes.length; j++) {
@@ -217,53 +220,32 @@ function getStreams(tmdbId, mediaType, season, episode) {
         return pageStep(1);
     }
 
-    function getCatalogStreams(catalog, info, token, query) {
-        var isMovie = query.mediaType === "movie";
-        return findTitle(catalog.ott, info, query.mediaType).then(function (found) {
+    function fetchSourceStreams(source, info, token, query) {
+        var isMovie = query.type === "movie";
+        return findTitle(source.ott, info, query.type).then(function (found) {
             if (!found) return [];
-            var contentIdPromise = isMovie ? Promise.resolve(found.id) : findEpisodeId(catalog.ott, found.post, query.season, query.episode);
+            var contentIdPromise = isMovie ? Promise.resolve(found.id) : findEpisodeId(source.ott, found.post, query.season, query.episode);
             return contentIdPromise.then(function (contentId) {
                 if (!contentId) return [];
-                return request("player.php", catalog.ott, { id: contentId }, { usertoken: token }).then(function (player) {
+                return fetchApi("player.php", source.ott, { id: contentId }, { usertoken: token }).then(function (player) {
                     if (!player || player.status === "otp" || !hasValidStreamToken(player.video_link)) return [];
 
                     var masterUrl = String(player.video_link);
-                    var streamHeaders = {
-                        "Referer": String(player.referer || REFERER),
-                        "User-Agent": S_UA
-                    };
+                    var referer = String(player.referer || REFERER);
+                    var label = PROVIDER + " \u2022 " + source.label;
+                    var streamHeaders = { "Referer": referer, "User-Agent": USER_AGENT };
 
-                    var label = "NetMirror \u2022 " + catalog.label;
                     function buildStream(audioLangs) {
                         var hasTurkish = audioLangs.indexOf("tur") !== -1 || audioLangs.indexOf("trk") !== -1 || audioLangs.indexOf("tr") !== -1;
                         var hasEnglish = audioLangs.indexOf("eng") !== -1 || audioLangs.indexOf("en") !== -1;
-                        return [{
-                            name: label,
-                            title: label + (hasTurkish ? " \u2022 T\u00fcrk\u00e7e Ses" : ""),
+                        return [toStream({
+                            label: label + (hasTurkish ? " \u2022 T\u00fcrk\u00e7e Ses" : ""),
                             url: masterUrl,
-                            quality: "Auto",
-                            type: "hls",
-                            language: hasTurkish ? "tr" : (hasEnglish ? "en" : ""),
-                            headers: streamHeaders
-                        }];
+                            referer: referer,
+                            language: hasTurkish ? "tr" : (hasEnglish ? "en" : "")
+                        })];
                     }
-                    function audioLanguages(masterText) {
-                        var langs = [];
-                        var re = /#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*/gi;
-                        var m;
-                        while ((m = re.exec(String(masterText || ""))) !== null) {
-                            var lm = /LANGUAGE="([^"]+)"/i.exec(m[0]);
-                            var code = lm ? lm[1].toLowerCase() : "";
-                            if (!code) {
-                                var nm = /NAME="([^"]+)"/i.exec(m[0]);
-                                var nmText = nm ? nm[1].toLowerCase() : "";
-                                if (nmText.indexOf("turkish") !== -1) code = "tur";
-                                else if (nmText.indexOf("english") !== -1) code = "eng";
-                            }
-                            if (code && langs.indexOf(code) === -1) langs.push(code);
-                        }
-                        return langs;
-                    }
+
                     // Master icindeki ses track'lerini oku: Turkce ses varsa etiketle
                     // ve one al. Okunamazsa stream'i oldugu gibi dondur.
                     return fetch(masterUrl, { headers: streamHeaders }).then(function (response) {
@@ -278,49 +260,77 @@ function getStreams(tmdbId, mediaType, season, episode) {
         });
     }
 
-    function buildQuery() {
-        if (!/^\d+$/.test(String(tmdbId))) return null;
-        if (mediaType !== "movie" && mediaType !== "tv") return null;
-        if (mediaType === "tv" && (season == null || episode == null)) return null;
-        return { tmdbId: String(tmdbId), mediaType: mediaType, season: season, episode: episode };
+    // Master playlist'teki ses track dillerini cikarir (LANGUAGE, yoksa NAME'den).
+    function audioLanguages(masterText) {
+        var langs = [];
+        var re = /#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*/gi;
+        var m;
+        while ((m = re.exec(String(masterText || ""))) !== null) {
+            var lm = /LANGUAGE="([^"]+)"/i.exec(m[0]);
+            var code = lm ? lm[1].toLowerCase() : "";
+            if (!code) {
+                var nm = /NAME="([^"]+)"/i.exec(m[0]);
+                var nmText = nm ? nm[1].toLowerCase() : "";
+                if (nmText.indexOf("turkish") !== -1) code = "tur";
+                else if (nmText.indexOf("english") !== -1) code = "eng";
+            }
+            if (code && langs.indexOf(code) === -1) langs.push(code);
+        }
+        return langs;
     }
 
-    var query = buildQuery();
-    if (!query) return Promise.resolve([]);
+    function toStream(row) {
+        var stream = {
+            name: row.label,
+            title: row.label,
+            url: row.url,
+            quality: "Auto",
+            type: "hls",
+            headers: { "Referer": row.referer, "User-Agent": USER_AGENT }
+        };
+        if (row.language) stream.language = row.language;
+        return stream;
+    }
 
-    return runAll(["token", "info"], function (kind) {
-        return kind === "token" ? getUserToken() : fetchTmdbInfo(query.tmdbId, query.mediaType);
-    }).then(function (pair) {
-        var token = pair[0];
-        var info = pair[1];
-        if (!token) return [];
-        if (!info || !info.titles.length) return [];
+    try {
+        var query = buildQuery();
+        if (!query) return Promise.resolve([]);
 
-        return runAll(PLTFRMS, function (catalog) {
-            return getCatalogStreams(catalog, info, token, query);
-        }).then(function (results) {
-            var seenUrls = [];
-            var streams = [];
-            for (var i = 0; i < results.length; i++) {
-                var list = results[i] || [];
-                for (var j = 0; j < list.length; j++) {
-                    if (seenUrls.indexOf(list[j].url) !== -1) continue;
-                    seenUrls.push(list[j].url);
-                    streams.push(list[j]);
+        return runAll(["token", "info"], function (kind) {
+            return kind === "token" ? fetchUserToken() : fetchTmdbInfo(query.id, query.type);
+        }).then(function (pair) {
+            var token = pair[0];
+            var info = pair[1];
+            if (!token || !info || !info.titles.length) return [];
+
+            return runAll(SOURCES, function (source) {
+                return fetchSourceStreams(source, info, token, query);
+            }).then(function (results) {
+                var seenUrls = [];
+                var streams = [];
+                for (var i = 0; i < results.length; i++) {
+                    var list = results[i] || [];
+                    for (var j = 0; j < list.length; j++) {
+                        if (seenUrls.indexOf(list[j].url) !== -1) continue;
+                        seenUrls.push(list[j].url);
+                        streams.push(list[j]);
+                    }
                 }
-            }
-            // Turkce ses track'i iceren master'lar one alinir.
-            var turkishStreams = [];
-            var otherStreams = [];
-            for (var k = 0; k < streams.length; k++) {
-                if (streams[k].language === "tr") turkishStreams.push(streams[k]);
-                else otherStreams.push(streams[k]);
-            }
-            return turkishStreams.concat(otherStreams);
+                // Turkce ses track'i iceren master'lar one alinir.
+                var turkishStreams = [];
+                var otherStreams = [];
+                for (var k = 0; k < streams.length; k++) {
+                    if (streams[k].language === "tr") turkishStreams.push(streams[k]);
+                    else otherStreams.push(streams[k]);
+                }
+                return turkishStreams.concat(otherStreams);
+            });
+        }).then(null, function () {
+            return [];
         });
-    }).then(null, function () {
-        return [];
-    });
+    } catch (e) {
+        return Promise.resolve([]);
+    }
 }
 
 module.exports = { getStreams: getStreams };
