@@ -1,23 +1,11 @@
-/**
- * moviesdrive - MoviesDrive provider for Nuvio
- * Flow: TMDB -> MoviesDrive WordPress search -> post -> mdrive archive
- *       -> HubCloud -> gamerxyt hubcloud.php -> gpdl (10Gbps) worker
- *       -> cryptonewz dl.php -> dogrudan dosya linki (Google/R2).
- * Domain sik degisir: remote aday + aday listesi wp-json ile dogrulanir
- * (bayat remote domainin olu BASE'e dusmesi engellendi).
- * Codec/dil bilgisi post basligi + HubCloud dosya adindan alinir; dil
- * bilgisi yok ama dublaj/multi isareti varsa "Multi Language" yazilir.
- * Hermes-safe: Promise chains only, no async/await, no generators, no deps.
- */
 (function () {
   "use strict";
-
-  // MoviesDrive alan adi sik degisiyor. Ilk calisan adres otomatik secilir.
-  // NOT: Uzaktaki domains.json bayatlayabiliyor (olu domain donuyor); bu
-  // yuzden remote aday da digerleri gibi dogrulanir, gecemezse aday listesi
-  // denenir. Onceden dogrulama gecemeyen remote, olu BASE'e dusup tum
-  // adaylari atliyordu.
-  var BASE = "https://new6.moviesdrive.cyou";
+  var BASE = "https://new8.moviesdrive.cyou";
+  var LANDINGS = [
+    "https://moviesdrives.uno/",
+    "https://moviesdrives.bid/",
+    "https://moviedrive.org/"
+  ];
   var DOMAINS_URL = "https://raw.githubusercontent.com/phisher98/TVVVV/refs/heads/main/domains.json";
   function fetchLatestDomain() {
     return fetchTimeout(DOMAINS_URL, { headers: headers(BASE + "/", "application/json") }, 7000).then(function (res) {
@@ -27,19 +15,19 @@
     }, function () { return ""; });
   }
   var BASE_CANDIDATES = [
+    "https://new8.moviesdrive.cyou",
+    "https://new1.moviesdrive.christmas",
+    "https://new7.moviesdrive.cyou",
+    "https://new9.moviesdrive.cyou",
+    "https://new10.moviesdrive.cyou",
     "https://new6.moviesdrive.cyou",
     "https://new5.moviesdrive.cyou",
-    "https://new7.moviesdrive.cyou",
-    "https://new8.moviesdrive.cyou",
     "https://new1.moviesdrive.cyou",
-    "https://moviesdrives.bid",
-    "https://moviesdrives.mov",
-    "https://moviedrive.org",
-    "https://new6.moviesdrive.beer",
-    "https://new7.moviesdrive.beer",
     "https://new8.moviesdrive.beer",
     "https://new9.moviesdrive.beer",
     "https://new10.moviesdrive.beer",
+    "https://new7.moviesdrive.beer",
+    "https://new6.moviesdrive.beer",
     "https://new3.moviesdrive.beer",
     "https://new2.moviesdrive.beer",
     "https://new1.moviesdrive.beer"
@@ -133,13 +121,62 @@
     return m ? m[1] : "";
   }
 
+  function b64DecodeManual(input) {
+    var alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    var data = String(input || "").replace(/[^A-Za-z0-9+/=]/g, "");
+    if (data.length % 4 === 1) return "";
+    var out = "";
+    var buffer = 0, bits = 0;
+    for (var i = 0; i < data.length; i++) {
+      var v = alpha.indexOf(data.charAt(i));
+      if (v < 0) continue;
+      buffer = (buffer << 6) | v;
+      bits += 6;
+      if (bits === 24) {
+        out += String.fromCharCode((buffer >> 16) & 255, (buffer >> 8) & 255, buffer & 255);
+        buffer = 0;
+        bits = 0;
+      }
+    }
+    if (bits === 18) out += String.fromCharCode((buffer >> 10) & 255);
+    else if (bits === 12) out += String.fromCharCode((buffer >> 4) & 255);
+    return out;
+  }
+
+  // Kalici landing sayfasindan o anki gecerli adresleri cikarir: HTTP
+  // yonlendirmesinin final origin'i + sayfadaki atob('...') gomulu adresler
+  // (Explore dugmesinin gittigi domain gibi).
+  function fetchLandingCandidates() {
+    var chain = Promise.resolve([]);
+    LANDINGS.forEach(function (landing) {
+      chain = chain.then(function (acc) {
+        return fetchPage(landing, landing).then(function (page) {
+          var found = [];
+          function push(c) {
+            c = String(c || "").replace(/\/+$/, "");
+            if (c && found.indexOf(c) === -1 && acc.indexOf(c) === -1) { found.push(c); acc.push(c); }
+          }
+          push(originOf(page.url));
+          var re = /atob\(['"]([^'"]+)['"]\)/g;
+          var m;
+          while ((m = re.exec(page.text || "")) !== null) {
+            var dec = b64DecodeManual(m[1]);
+            if (/^https?:\/\//i.test(dec) && /moviesdrive/i.test(dec) && !/mdrivecdn/i.test(dec)) push(originOf(dec));
+          }
+          return acc;
+        }, function () { return acc; });
+      });
+    });
+    return chain;
+  }
+
   // Alan adini dogrula: wp-json yaniti dizi olmali. Yönlendirme varsa
   // gercek (final) origin'i dondurur.
   function tryDomain(candidate) {
     var url = candidate + "/wp-json/wp/v2/posts?per_page=1&_fields=link";
     return fetchTimeout(url, {
       headers: headers(candidate + "/", "application/json, text/plain, */*")
-    }, 7000).then(function (res) {
+    }, 6000).then(function (res) {
       if (!res.ok) return null;
       return res.text().then(function (text) {
         var data = null;
@@ -151,26 +188,43 @@
     }, function () { return null; });
   }
 
+  // Adaylari 4'erli gruplar halinde dogrula; ilk gecerli (sira korunarak) secilir.
+  function verifyCandidates(ordered) {
+    function batch(start) {
+      if (start >= ordered.length) return Promise.resolve(null);
+      var slice = ordered.slice(start, start + 4);
+      return Promise.all(slice.map(function (c) {
+        return tryDomain(c).then(function (found) {
+          return found ? { found: found, order: slice.indexOf(c) } : null;
+        });
+      })).then(function (results) {
+        var best = null;
+        results.forEach(function (r) {
+          if (r && (!best || r.order < best.order)) best = r;
+        });
+        if (best) return best.found;
+        return batch(start + 4);
+      });
+    }
+    return batch(0);
+  }
+
   // Alan adi degistiginde yonlendirmeyi takip edip BASE'i gunceller.
   function resolveBase() {
     if (baseReady) return Promise.resolve(BASE);
 
-    return fetchLatestDomain().then(function (remote) {
-      var ordered = [];
-      function push(c) {
-        c = String(c || "").replace(/\/+$/, "");
-        if (c && ordered.indexOf(c) === -1) ordered.push(c);
-      }
-      push(remote);
-      BASE_CANDIDATES.forEach(push);
-      var chain = Promise.resolve(null);
-      ordered.forEach(function (candidate) {
-        chain = chain.then(function (found) {
-          if (found) return found;
-          return tryDomain(candidate);
-        });
+    return fetchLandingCandidates().then(function (landing) {
+      return fetchLatestDomain().then(function (remote) {
+        var ordered = [];
+        function push(c) {
+          c = String(c || "").replace(/\/+$/, "");
+          if (c && ordered.indexOf(c) === -1) ordered.push(c);
+        }
+        (landing || []).forEach(push);
+        push(remote);
+        BASE_CANDIDATES.forEach(push);
+        return verifyCandidates(ordered);
       });
-      return chain;
     }).then(function (found) {
       if (found) BASE = found;
       baseReady = true;
@@ -660,19 +714,27 @@
 
   // ---------------------------------------------------- HTML extraction
 
+  // Bosluk/non-ASCII iceren dosya URL'lerini fetch'in kabul edecegi sekle getir
+  // (ornegin ".../[[ moviesdrives.com ]] Inception...mkv" ham hali).
+  function encUrl(u) {
+    return String(u || "")
+      .replace(/ /g, "%20")
+      .replace(/[^\x20-\x7E]/g, function (ch) { return encodeURIComponent(ch); });
+  }
+
   function absoluteUrl(url, base) {
     url = decodeEntities(String(url || "").trim());
     if (!url) return "";
-    if (/^https?:\/\//i.test(url)) return url;
+    if (/^https?:\/\//i.test(url)) return encUrl(url);
     if (url.indexOf("//") === 0) return "https:" + url;
     if (url.charAt(0) === "/" && base) {
       var m = String(base).match(/^(https?:\/\/[^\/]+)/i);
       if (m) return m[1] + url;
     }
     if (base && base.charAt(base.length - 1) !== "/" && url.charAt(0) !== "/") {
-      return base + "/" + url;
+      return encUrl(base + "/" + url);
     }
-    return base ? base + url : url;
+    return base ? encUrl(base + url) : encUrl(url);
   }
 
   // Eski postlarda mdrive archive yerine dogrudan HubCloud drive linki olabiliyor.
@@ -966,10 +1028,12 @@
     return null;
   }
 
-  // Oncelik: fsl > gpdl (10Gbps) > dl.php > pixel > hubcloud.php > pixeldrain.
-  // PixelServer linkleri siklikla olu (404) oldugu icin en son sirada.
+  // Oncelik: fsl > gpdl (10Gbps) > dl.php > workers.dev dosya > pixel >
+  // hubcloud.php > pixeldrain. PixelServer linkleri siklikla olu (404) oldugu
+  // icin en son sirada. workers.dev dosya linkleri "final" sayilmaz; step()
+  // Range probuyla dogrular (Drive kotasi dolmus dosyalar 403 doner).
   function findNavUrl(html, base) {
-    var buckets = { fsl: "", gpdl: "", dlphp: "", pixel: "", hubphp: "", pixeldrain: "" };
+    var buckets = { fsl: "", gpdl: "", dlphp: "", worker: "", pixel: "", hubphp: "", pixeldrain: "" };
     var tagRe = /<a\b[^>]*>/gi;
     var m;
     while ((m = tagRe.exec(html)) !== null) {
@@ -979,15 +1043,16 @@
       if (/\bid=["']fsl["']/i.test(tag)) { if (!buckets.fsl) buckets.fsl = absoluteUrl(href, base); }
       else if (/gpdl\.hubcloud\.mov\/\?id=/i.test(href)) { if (!buckets.gpdl) buckets.gpdl = absoluteUrl(href, base); }
       else if (/cryptonewz\.online\/dl\.php|\/dl\.php\?link=/i.test(href)) { if (!buckets.dlphp) buckets.dlphp = absoluteUrl(href, base); }
+      else if (/workers\.dev\//i.test(href) && /\.(mkv|mp4|m4v|webm)(\?|#|$)/i.test(href)) { if (!buckets.worker) buckets.worker = absoluteUrl(href, base); }
       else if (/pixel\.hubcloud\./i.test(href)) { if (!buckets.pixel) buckets.pixel = absoluteUrl(href, base); }
       else if (/\bid=["']download["']/i.test(tag) || /hubcloud\.php\?/i.test(href)) { if (!buckets.hubphp) buckets.hubphp = absoluteUrl(href, base); }
       else if (/pixeldrain\.(?:com|dev)\/u\//i.test(href)) { if (!buckets.pixeldrain) buckets.pixeldrain = absoluteUrl(href, base); }
     }
-    var picked = buckets.fsl || buckets.gpdl || buckets.dlphp || buckets.pixel || buckets.hubphp || buckets.pixeldrain;
+    var picked = buckets.fsl || buckets.gpdl || buckets.dlphp || buckets.worker || buckets.pixel || buckets.hubphp || buckets.pixeldrain;
     if (picked) return picked;
 
-    var gm = String(html || "").match(/https?:\/\/[^"'\s<>]*(?:gpdl\.hubcloud\.mov\/\?id=[^"'\s<>]*|gamerxyt\.com\/hubcloud\.php[^"'\s<>]*|hubcloud\.php\?[^"'\s<>]*|pixel\.hubcloud\.[^"'\s<>]*)[^"'\s<>]*/i);
-    return gm ? decodeEntities(gm[0]) : null;
+    var gm = String(html || "").match(/https?:\/\/[^"'\s<>]*(?:gpdl\.hubcloud\.mov\/\?id=[^"'\s<>]*|gamerxyt\.com\/hubcloud\.php[^"'\s<>]*|hubcloud\.php\?[^"'\s<>]*|pixel\.hubcloud\.[^"'\s<>]*|[^"'\s<>]*workers\.dev\/[^"'\s<>]*\.(?:mkv|mp4|m4v|webm)[^"'\s<>]*)[^"'\s<>]*/i);
+    return gm ? encUrl(decodeEntities(gm[0])) : null;
   }
 
   // Manuel redirect ile tek adim cek. Dosya govdesini indirmeden
