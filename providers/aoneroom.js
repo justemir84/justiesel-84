@@ -1,21 +1,13 @@
-/**
- * aoneroom - 123Movies (123moviesfree.club / aoneroom.com) saglayicisi - Nuvio
- * Akis: TMDB -> /search-result SSR (slug + subjectId) -> /wefeed-h5api-bff/subject/play
- *   -> dogrudan MP4 kaynaklari (360p/480p/1080p) + caption SRT altyazilar.
- * Onemli:
- *   - play istegi Referer: https://123moviesfree.club/movies/{slug} ister (yoksa bos doner).
- *   - medya (bcdnxw.hakunaymatata.com) Referer: https://123moviesfree.club/ ister (yoksa 429).
- *   - Filmlerde se/ep GONDERILMEZ; dizilerde &se=&ep= zorunlu.
- * Ayni baslikta muzik/klip girdileri olabildigi icin liste bos donerse siradaki
- * aday denenir (en fazla 4).
- * Hermes-safe: yalniz Promise zincirleri, bagimlilik yok.
- */
 (function () {
   "use strict";
 
   var SITE = "https://123moviesfree.club";
   var PLAY = SITE + "/wefeed-h5api-bff/subject/play";
   var CAPTION = "https://h5-api.aoneroom.com/wefeed-h5api-bff/subject/caption";
+  var H5_PROXIES = [
+    "https://justnet-h5-vercel.vercel.app/api/h5",
+    "https://justnet-h5-vercel-eu.vercel.app/api/h5"
+  ];
   var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
   var TMDB_KEY = "90b2cae8d7161e8ba0f3836240d7d352";
   var TIMEOUT = 15000;
@@ -36,6 +28,151 @@
       if (timer) clearTimeout(timer);
       throw err;
     });
+  }
+
+  function fetchJson(url, headers) {
+    return fetchTimeout(url, { headers: headers }).then(function (r) {
+      return r.ok ? r.json() : null;
+    }, function () { return null; }).then(function (j) { return j || null; }, function () { return null; });
+  }
+
+  // justnet ile ayni proxy deseni: once Vercel proxy'leri (NBSP'yi sunucuda
+  // ekler), basarisizsa dogrudan NBSP'li istek. Iki proxy de code===0 sartiyla.
+  function fetchH5(op, params, directUrl, detailPath) {
+    var query = "op=" + encodeURIComponent(op);
+    for (var key in params) {
+      if (!Object.prototype.hasOwnProperty.call(params, key)) continue;
+      var value = params[key];
+      if (value == null || value === "") continue;
+      query += "&" + key + "=" + encodeURIComponent(String(value));
+    }
+    var index = 0;
+    function tryProxy() {
+      if (index >= H5_PROXIES.length) return Promise.resolve(null);
+      var proxyBase = H5_PROXIES[index];
+      index += 1;
+      return fetchJson(proxyBase + "?" + query, { "Accept": "application/json" }).then(function (payload) {
+        if (payload && payload.code === 0) return payload;
+        return tryProxy();
+      });
+    }
+    return tryProxy().then(function (payload) {
+      if (payload) return payload;
+      return fetchJson(directUrl, {
+        "User-Agent": UA,
+        "Accept": "application/json",
+        "Origin": SITE,
+        "x-fetch-thief": "everyday\u00A0",
+        "Referer": SITE + "/movies/" + detailPath
+      });
+    });
+  }
+
+  // --- NetMirror embed akisi (justnet ile ayni): /watch-tmdb token ->
+  // /api/embed-tmdb dogrudan akislar. Aoneroom play ucu artik misafire yalniz
+  // 23 sn onizleme dondugu icin birincil yol budur; play asagida yedek kalir.
+  var NM_BASES = ["https://netmirror.ltd", "https://netmirrors.vip", "https://netmirror.film"];
+  var NM_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Mobile Safari/537.36";
+
+  function nmHeaders(base) {
+    return { "User-Agent": NM_UA, "Referer": base + "/", "Accept": "application/json, text/plain, */*" };
+  }
+
+  function fetchJsonNm(url, headers) {
+    return fetchTimeout(url, { headers: headers }).then(function (r) {
+      return r.ok ? r.text() : "";
+    }, function () { return ""; }).then(function (body) {
+      body = String(body || "").trim();
+      if (!body || body.charAt(0) === "<") return null;
+      try { return JSON.parse(body); } catch (e) { return null; }
+    }).then(null, function () { return null; });
+  }
+
+  function getNmToken(base, contentId) {
+    return fetchTimeout(base + "/watch-tmdb/" + contentId, {
+      method: "GET",
+      headers: { "User-Agent": NM_UA, "Accept": "text/html, */*" }
+    }).then(function (r) { return r && r.ok ? r.text() : ""; }, function () { return ""; }).then(function (html) {
+      var m = String(html || "").match(/data-et="([^"]+)"/);
+      return m ? m[1] : "";
+    }).then(null, function () { return ""; });
+  }
+
+  function resolveNmEmbed(contentId, isTv, s, e) {
+    function tryBase(index) {
+      if (index >= NM_BASES.length) return Promise.resolve(null);
+      var base = NM_BASES[index];
+      var type = isTv ? "tv" : "movie";
+      var qs = isTv ? "se=" + encodeURIComponent(s) + "&ep=" + encodeURIComponent(e) : "";
+      var embedBase = base + "/api/embed-tmdb/" + contentId + "?type=" + type + (qs ? "&" + qs : "");
+      var headers = nmHeaders(base);
+      return getNmToken(base, contentId).then(function (et) {
+        if (!et) return tryBase(index + 1);
+        function attempt(token, retries) {
+          var embedUrl = embedBase + (token ? "&et=" + encodeURIComponent(token) : "");
+          return fetchJsonNm(embedUrl, headers).then(function (embed) {
+            if (embed && embed.needToken && retries > 0) {
+              return getNmToken(base, contentId).then(function (fresh) {
+                if (!fresh || fresh === token) return tryBase(index + 1);
+                return attempt(fresh, retries - 1);
+              });
+            }
+            if (!embed || embed.ok !== true) return tryBase(index + 1);
+            return { base: base, embed: embed };
+          });
+        }
+        return attempt(et, 2);
+      });
+    }
+    return tryBase(0);
+  }
+
+  function nmTier(height) {
+    var m = String(height == null ? "" : height).match(/\d+/);
+    var px = m ? parseInt(m[0], 10) : 0;
+    if (px >= 2160) return "2160p";
+    if (px >= 720) return px >= 1080 ? "1080p" : "720p";
+    return "";
+  }
+
+  function extractNmStreams(payload) {
+    if (!payload || payload.ok !== true) return [];
+    var entries = [];
+    var raw = Array.isArray(payload.streams) ? payload.streams : [];
+    for (var i = 0; i < raw.length; i++) {
+      var it = raw[i];
+      if (it && typeof it === "object") entries.push({ url: it.url, height: it.resolution != null ? it.resolution : it.resolutions, size: it.size });
+    }
+    if (!entries.length && payload.mp4) entries.push({ url: payload.mp4, height: payload.resolution, size: 0 });
+    if (!entries.length && payload.m3u8) entries.push({ url: payload.m3u8, height: payload.resolution || 1080, size: 0 });
+    var out = [], seen = {};
+    for (var j = 0; j < entries.length; j++) {
+      var url = String(entries[j].url || "");
+      var q = nmTier(entries[j].height);
+      if (url.indexOf("http") !== 0 || !q || seen[url]) continue;
+      seen[url] = 1;
+      var sz = Number(entries[j].size);
+      out.push({ url: url, quality: q, size: isFinite(sz) && sz > 0 ? (sz / 1073741824).toFixed(1) + " GB" : "" });
+    }
+    out.sort(function (a, b) { return qRank(b.quality) - qRank(a.quality); });
+    return out;
+  }
+
+  function extractNmSubtitles(payload, base) {
+    var raw = (payload && Array.isArray(payload.captions)) ? payload.captions : [];
+    var out = [], seen = {};
+    for (var i = 0; i < raw.length && out.length < MAX_SUBS; i++) {
+      var c = raw[i];
+      if (!c || !c.url) continue;
+      var path = String(c.url);
+      var url = path.indexOf("http") === 0 ? path : base + (path.charAt(0) === "/" ? path : "/" + path);
+      if (seen[url]) continue;
+      seen[url] = 1;
+      var label = String(c.name || c.lang || c.language || "und");
+      var code = String(c.lang || c.language || "und");
+      out.push({ url: url, language: code, name: label, lang: label });
+    }
+    return out;
   }
 
   function qRank(q) {
@@ -122,18 +259,24 @@
 
   function play(slug, id, isTv, s, e) {
     var u = PLAY + "?subjectId=" + id + "&detailPath=" + slug + (isTv ? "&se=" + s + "&ep=" + e : "");
-    return fetchTimeout(u, {
-      headers: { "User-Agent": UA, Accept: "application/json", Referer: SITE + "/movies/" + slug }
-    }).then(function (r) { return r.ok ? r.json() : null; }, function () { return null; }).then(function (j) {
+    return fetchH5("play", {
+      subjectId: id,
+      detailPath: slug,
+      se: isTv ? s : "",
+      ep: isTv ? e : ""
+    }, u, slug).then(function (j) {
       return (j && j.data) ? j.data : null;
     });
   }
 
   function captionsFor(slug, subjectId, mediaId) {
     var u = CAPTION + "?format=MP4&id=" + mediaId + "&subjectId=" + subjectId + "&detailPath=" + slug;
-    return fetchTimeout(u, {
-      headers: { "User-Agent": UA, Accept: "application/json", Referer: SITE + "/movies/" + slug }
-    }).then(function (r) { return r.ok ? r.json() : null; }, function () { return null; }).then(function (j) {
+    return fetchH5("caption", {
+      format: "MP4",
+      id: mediaId,
+      subjectId: subjectId,
+      detailPath: slug
+    }, u, slug).then(function (j) {
       var out = [];
       var list = (j && j.data && j.data.captions) || [];
       list.forEach(function (c) {
@@ -164,6 +307,32 @@
     var title = "";
     var year = "";
 
+    function tryNmFlow() {
+      return resolveNmEmbed(tmdbId, isTv, s, e).then(function (res) {
+        if (!res) return [];
+        var entries = extractNmStreams(res.embed);
+        if (!entries.length) return [];
+        var subs = extractNmSubtitles(res.embed, res.base);
+        return entries.slice(0, MAX_STREAMS).map(function (en) {
+          var bits = [en.quality];
+          if (en.size) bits.push(en.size);
+          if (subs.length) bits.push(subs.length + " subs");
+          var isHls = /\.m3u8/.test(en.url);
+          return {
+            name: "123Movies - " + en.quality,
+            title: display + "\n" + bits.join(" - "),
+            url: en.url,
+            quality: en.quality,
+            isM3u8: isHls,
+            type: isHls ? "hls" : "mp4",
+            headers: { Referer: SITE + "/", "User-Agent": UA },
+            subtitles: subs,
+            provider: "aoneroom"
+          };
+        });
+      }).then(null, function () { return []; });
+    }
+
     return tmdbLookup(tmdbId, isTv).then(function (info) {
       if (info) {
         title = info.title || info.name || "";
@@ -174,8 +343,16 @@
       if (!display) display = "TMDB " + tmdbId;
       if (isTv) display += " S" + pad(s) + "E" + pad(e);
       if (!title) return null;
-      return findCandidates(title, year);
-    }).then(function (cands) {
+      return tryNmFlow().then(function (nmStreams) {
+        if (nmStreams && nmStreams.length) {
+          console.log(tag + " Found " + nmStreams.length + " streams (NetMirror embed)");
+          return { nmStreams: nmStreams };
+        }
+        return findCandidates(title, year).then(function (cands) { return { cands: cands }; });
+      });
+    }).then(function (result) {
+      if (result && result.nmStreams) return result.nmStreams;
+      var cands = result && result.cands;
       if (!cands || !cands.length) { console.log(tag + " No candidates"); return null; }
       var idx = 0;
       function tryNext() {
@@ -205,6 +382,7 @@
       }
       return tryNext();
     }).then(function (hit) {
+      if (Array.isArray(hit)) return hit; // NetMirror embed akisindan hazir stream'ler
       if (!hit) { console.log(tag + " No streams"); return []; }
       var capP = (hit.usable[0] && hit.usable[0].id) ? captionsFor(hit.c.slug, hit.c.id, hit.usable[0].id) : Promise.resolve([]);
       return capP.then(function (subs) {
