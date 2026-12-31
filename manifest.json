@@ -1,6 +1,6 @@
 {
   "name": "Justelemir",
-  "version": "2.8.0",
+  "version": "2.8.1",
   "description": "Dexter.pw, KMMovies, YTS, VidCloud, NetMirror, PopWatch, Vidlove, VidRift, VidBolt, ThugTV, 123Movies, VixSrc, VidRock, 4KHDHub, 4KHD Club, MoviesDrive, UHDMovies, TungTube, Koddo, JustBox sağlayıcıları",
   "scrapers": [
     {
@@ -441,6 +441,27 @@
         "en"
       ],
       "logo": "https://www.google.com/s2/favicons?domain=vidly.pro&sz=128"
+    },
+    {
+      "id": "cinejoy",
+      "name": "Cinejoy",
+      "version": "1.0.0",
+      "description": "Cinejoy (cinejoy.pk / Wing) arsivi; 1080p/2160p HLS varyantlari (gercek cozunurluk dogrulamali), senkron TR altyazi (yalniz Turkce).",
+      "filename": "providers/cinejoy.js",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "enabled": true,
+      "hasSettings": false,
+      "formats": [
+        "m3u8"
+      ],
+      "contentLanguage": [
+        "tr",
+        "en"
+      ],
+      "logo": "https://www.google.com/s2/favicons?domain=cinejoy.pk&sz=128"
     }
   ]
 }
