@@ -618,10 +618,15 @@ function getStreams(tmdbId, mediaType, season, episode) {
             if (line.indexOf("#EXT-X-STREAM-INF:") === 0) {
                 var size = /RESOLUTION=(\d+)x(\d+)/i.exec(line);
                 var codecs = /\bCODECS="([^"]*)"/i.exec(line);
+                var bw = /\bBANDWIDTH=(\d+)/i.exec(line);
+                var avgBw = /\bAVERAGE-BANDWIDTH=(\d+)/i.exec(line);
                 pending = {
                     height: credibleHeight(size ? Math.max(Number(size[2]), Math.round(Number(size[1]) * 9 / 16)) : 0, codecs ? codecs[1] : ""),
                     videoOnly: /\bAUDIO="[^"]+"/i.test(line),
-                    hdr: /VIDEO-RANGE=(PQ|HLG)/i.test(line)
+                    hdr: /VIDEO-RANGE=(PQ|HLG)/i.test(line),
+                    bandwidth: bw ? parseInt(bw[1], 10) : 0,
+                    avgBandwidth: avgBw ? parseInt(avgBw[1], 10) : 0,
+                    codecs: codecs ? codecs[1] : ""
                 };
             } else if (pending && line && line.charAt(0) !== "#") {
                 pending.url = toAbsoluteUrl(line, master);
@@ -650,31 +655,131 @@ function getStreams(tmdbId, mediaType, season, episode) {
         return out;
     }
 
+    function codecLabelOf(codecs) {
+        var c = String(codecs || "").toLowerCase();
+        if (/\bav01\b/.test(c)) return "AV1";
+        if (/\bhvc1\b|\bhev1\b/.test(c)) return "H.265";
+        if (/\bavc[13]\b/.test(c)) return "H.264";
+        if (/\bvp09\b/.test(c)) return "VP9";
+        return "";
+    }
+
+    function sumExtinf(text) {
+        var total = 0;
+        var found = false;
+        String(text || "").split("\n").forEach(function (line) {
+            var m = /#EXTINF:([\d.]+)/.exec(line);
+            if (m) { total += parseFloat(m[1]); found = true; }
+        });
+        return found ? total : 0;
+    }
+
+    function fmtSize(bytes) {
+        if (!bytes || bytes <= 0) return "";
+        if (bytes >= 1073741824) return (bytes / 1073741824).toFixed(2).replace(/\.?0+$/, "") + " GB";
+        return Math.round(bytes / 1048576) + " MB";
+    }
+
+    // Bitrate bilinmeyen medya playlist'lerinde ilk segmentin boyutu +
+    // suresinden ortalama bitrate tahmini (Range probe).
+    function probeBitrateFromMedia(text, mediaUrl) {
+        var lines = String(text || "").split("\n");
+        var segDur = 0;
+        var segUrl = "";
+        for (var i = 0; i < lines.length; i++) {
+            var m = /#EXTINF:([\d.]+)/.exec(lines[i]);
+            if (m) segDur = parseFloat(m[1]);
+            var ln = lines[i].trim();
+            if (ln && ln.charAt(0) !== "#" && segDur > 0) { segUrl = ln; break; }
+        }
+        if (!segUrl || !segDur) return Promise.resolve(0);
+        var abs = toAbsoluteUrl(segUrl, mediaUrl);
+        var headers = {};
+        for (var k in HEADERS) headers[k] = HEADERS[k];
+        headers.Range = "bytes=0-0";
+        return fetch(abs, { headers: headers }).then(function (res) {
+            var cr = res && res.headers && res.headers.get ? (res.headers.get("content-range") || "") : "";
+            var total = /\/(\d+)$/.exec(cr);
+            if (!total) return 0;
+            if (res.body && res.body.cancel) { try { res.body.cancel(); } catch (e) {} }
+            return parseInt(total[1], 10) * 8 / segDur;
+        }).then(null, function () { return 0; });
+    }
+
+    // Mbps + tahmini boyut: bitrate (master BANDWIDTH veya segment probu) x
+    // medya oynatma suresi (EXTINF toplami) / 8. Tek varyantli master
+    // playlist'lerde (Polaris) once varyant cozunur, sonra medya cekilir.
+    function enrichRow(row) {
+        if (row.quality !== "1080p" && row.quality !== "2160p") return Promise.resolve(row);
+        var mediaUrl = row._mediaUrl || row.url;
+        function finishWithMedia(text, mUrl, bitrate) {
+            var dur = sumExtinf(text);
+            if (!dur) return Promise.resolve(row);
+            var chain = bitrate ? Promise.resolve(bitrate) : probeBitrateFromMedia(text, mUrl);
+            return chain.then(function (br) {
+                if (br) {
+                    row.mbps = br / 1000000;
+                    row.sizeStr = fmtSize(br * dur / 8);
+                }
+                return row;
+            });
+        }
+        return fetchText(mediaUrl).then(function (text) {
+            var dur = sumExtinf(text);
+            var bitrate = row.avgBandwidth || row.bandwidth || 0;
+            if (dur) return finishWithMedia(text, mediaUrl, bitrate);
+            var variants = parseVariants(text, mediaUrl);
+            if (!variants.length) return row;
+            variants.sort(function (a, b) { return b.height - a.height; });
+            var v = variants[0];
+            if (!row.codecLabel) row.codecLabel = codecLabelOf(v.codecs);
+            var br2 = bitrate || v.avgBandwidth || v.bandwidth || 0;
+            return fetchText(v.url).then(function (mt) {
+                return finishWithMedia(mt, v.url, br2);
+            }).then(null, function () { return row; });
+        }).then(null, function () { return row; });
+    }
+
+    function enrichRows(rows) {
+        return Promise.all(rows.map(enrichRow)).then(function () { return rows; });
+    }
+
     function fetchRows(server, stream) {
         var url = String((stream && stream.playlist) || "").trim();
         var type = String((stream && stream.type) || "").trim().toLowerCase();
         if (!isDirectUrl(url) || (type !== "" && type !== "hls" && type !== "m3u8")) return Promise.resolve([]);
         var subtitles = buildSubtitles(stream.captions);
         var named = /\/(1080|2160)p\.m3u8(?:\?|$)/i.exec(url);
-        if (named) return Promise.resolve([{ server: server, url: url, quality: named[1] + "p", subtitles: subtitles }]);
+        if (named) return enrichRows([{ server: server, url: url, quality: named[1] + "p", subtitles: subtitles }]);
         return fetchText(url).then(function (text) {
             var rows = [];
             var best = 0;
             var dropped = false;
             var bestHdr = false;
-            function push(target, height, hdr) {
-                rows.push({ server: server, url: target, quality: qualityOf(height), hdr: hdr, subtitles: subtitles });
+            var bestVariant = null;
+            function push(target, height, hdr, variant) {
+                rows.push({
+                    server: server, url: target, quality: qualityOf(height), hdr: hdr, subtitles: subtitles,
+                    bandwidth: variant && variant.bandwidth ? variant.bandwidth : 0,
+                    avgBandwidth: variant && variant.avgBandwidth ? variant.avgBandwidth : 0,
+                    codecLabel: variant ? codecLabelOf(variant.codecs) : "",
+                    _mediaUrl: target
+                });
             }
             parseVariants(text, url).sort(function (a, b) { return b.height - a.height; }).forEach(function (variant) {
                 if (variant.height > best) {
                     best = variant.height;
                     bestHdr = variant.hdr;
+                    bestVariant = variant;
                 }
                 if (variant.videoOnly) dropped = true;
-                else push(variant.url, variant.height, variant.hdr);
+                else push(variant.url, variant.height, variant.hdr, variant);
             });
-            if (dropped) push(url, best, bestHdr);
-            return rows;
+            if (dropped) {
+                push(url, best, bestHdr, bestVariant);
+                if (bestVariant && rows.length) rows[rows.length - 1]._mediaUrl = bestVariant.url;
+            }
+            return enrichRows(rows);
         });
     }
 
@@ -705,9 +810,13 @@ function getStreams(tmdbId, mediaType, season, episode) {
         var label = (IS_SMART || (IS_TV && mediaType === "tv") ? "" : buildSortTag(position))
             + [PROVIDER, row.server, row.quality].join(" \u2022 ")
             + (row.hdr ? " \u2022 HDR" : "");
+        var details = [];
+        if (row.codecLabel) details.push(row.codecLabel);
+        if (row.mbps) details.push("~" + row.mbps.toFixed(1) + " Mbps");
+        if (row.sizeStr) details.push("~" + row.sizeStr);
         var stream = {
             name: label,
-            title: label,
+            title: details.length ? (label + "\n" + details.join(" \u2022 ")) : label,
             url: row.url,
             quality: row.quality,
             type: "hls",
