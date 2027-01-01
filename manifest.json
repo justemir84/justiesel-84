@@ -462,6 +462,28 @@
         "en"
       ],
       "logo": "https://www.google.com/s2/favicons?domain=cinejoy.pk&sz=128"
+    },
+    {
+      "id": "4karchive",
+      "name": "4K Archive",
+      "version": "1.0.0",
+      "description": "111477 Archive (st.111477.xyz) dogrudan dosya arsivi; kullanici config'i (quality=4k) ile 2160p MKV akislar, workers.dev uzerinden direkt linkler.",
+      "filename": "providers/4karchive.js",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "enabled": true,
+      "hasSettings": false,
+      "formats": [
+        "mkv",
+        "mp4"
+      ],
+      "contentLanguage": [
+        "tr",
+        "en"
+      ],
+      "logo": "https://www.google.com/s2/favicons?domain=st.111477.xyz&sz=128"
     }
   ]
 }
