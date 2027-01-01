@@ -655,6 +655,30 @@ function getStreams(tmdbId, mediaType, season, episode) {
         return out;
     }
 
+    // Master'daki gomulu altyazi rendisyonlari (varsa): ayni encode'a ait
+    // oldugu icin senkronu tamdir. URI cozunur; TR rendisyonlar alinir.
+    function parseSubtitleRenditions(text, masterUrl) {
+        var out = [];
+        String(text || "").split("\n").forEach(function (rawLine) {
+            var line = rawLine.trim();
+            if (line.indexOf("#EXT-X-MEDIA:") !== 0 || !/TYPE=SUBTITLES/i.test(line)) return;
+            var uri = /URI="([^"]+)"/i.exec(line);
+            if (!uri) return;
+            var lang = ((/LANGUAGE="([^"]+)"/i.exec(line)) || [])[1] || "";
+            var name = ((/NAME="([^"]+)"/i.exec(line)) || [])[1] || "";
+            var low = (lang + " " + name).toLowerCase();
+            if (low === "tr" || low === "tur" || /t[üu]rk|turkish/.test(low)) {
+                out.push({
+                    url: toAbsoluteUrl(uri[1], masterUrl),
+                    language: "tr",
+                    name: name || lang || "Turkish",
+                    lang: name || lang || "Turkish"
+                });
+            }
+        });
+        return out;
+    }
+
     function codecLabelOf(codecs) {
         var c = String(codecs || "").toLowerCase();
         if (/\bav01\b/.test(c)) return "AV1";
@@ -757,9 +781,15 @@ function getStreams(tmdbId, mediaType, season, episode) {
             var dropped = false;
             var bestHdr = false;
             var bestVariant = null;
+            // Gomulu TR rendisyon varsa ekle (API captions oncelikli kalir;
+            // ayni encode'a ait oldugu icin ikisi de senkron).
+            var effectiveSubs = subtitles.slice();
+            parseSubtitleRenditions(text, url).forEach(function (rs) {
+                if (!effectiveSubs.some(function (x) { return x.url === rs.url; })) effectiveSubs.push(rs);
+            });
             function push(target, height, hdr, variant) {
                 rows.push({
-                    server: server, url: target, quality: qualityOf(height), hdr: hdr, subtitles: subtitles,
+                    server: server, url: target, quality: qualityOf(height), hdr: hdr, subtitles: effectiveSubs,
                     bandwidth: variant && variant.bandwidth ? variant.bandwidth : 0,
                     avgBandwidth: variant && variant.avgBandwidth ? variant.avgBandwidth : 0,
                     codecLabel: variant ? codecLabelOf(variant.codecs) : "",
