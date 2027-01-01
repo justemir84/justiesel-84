@@ -1,15 +1,3 @@
-/**
- * vidly - Vidly.pro (Edge + Zephyr server'lari) provider for Nuvio
- *
- * Akis:
- *   TMDB id -> {sayfa}/movie/{id} (ya da /tv/{id}/{s}/{e}) HTML icindeki
- *   oturum token'i -> /api/sources?provider=orbit|zephyr (v1.* XOR'lu yanit
- *   cozucusu asagida) -> Edge: master'dan ses parcalari (TR dublaj etiketi),
- *   Zephyr: master varyantlarindan en yuksegi (varsa 2160p dogrudan).
- *   Turkce altyazilar /api/subtitles ucundan (vdrk VTT, baslik bazli).
- *
- * Hermes-safe: Promise zincirleri, Math.imul ile saf JS cozum.
- */
 (function () {
   "use strict";
 
@@ -173,11 +161,22 @@
   }
 
   function parseMaster(text) {
-    var out = { audios: [], variants: [], hasTurkishAudio: false, maxHeight: 0 };
+    var out = { audios: [], subs: [], variants: [], hasTurkishAudio: false, maxHeight: 0 };
     var lines = String(text || "").split(/\r?\n/);
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i].trim();
       if (line.indexOf("#EXT-X-MEDIA:") === 0) {
+        if (/TYPE=SUBTITLES/i.test(line)) {
+          var slm = /LANGUAGE="([^"]+)"/i.exec(line);
+          var snm = /NAME="([^"]+)"/i.exec(line);
+          var sum = /URI="([^"]+)"/i.exec(line);
+          if (sum) out.subs.push({
+            lang: slm ? slm[1].toLowerCase() : "",
+            name: snm ? snm[1] : "",
+            uri: sum[1]
+          });
+          continue;
+        }
         if (!/TYPE=AUDIO/i.test(line)) continue;
         var lm = /LANGUAGE="([^"]+)"/i.exec(line);
         var nm = /NAME="([^"]+)"/i.exec(line);
@@ -229,6 +228,35 @@
     return 0;
   }
 
+  // Master'daki gomulu TR altyazi rendisyonlari (ayni encode -> tam senkron).
+  // API altyazilari (havuz, release farkina gore senkron kayabilir) bunlara
+  // ek olarak korunur; kullanici oynatici menüsünden senkron olanı seçebilir.
+  function renditionSubs(masterInfo, streamUrl) {
+    var out = [];
+    if (!masterInfo || !masterInfo.subs) return out;
+    masterInfo.subs.forEach(function (s) {
+      var isTr = s.lang === "tr" || s.lang === "tur" || /türk|turk/i.test(s.name || "");
+      if (!isTr || !s.uri) return;
+      out.push({
+        url: resolveUrl(streamUrl, s.uri),
+        language: "tr",
+        lang: s.name || "Turkish",
+        name: s.name || "Turkish"
+      });
+    });
+    return out;
+  }
+
+  function mergeSubs(apiSubs, rendSubs) {
+    var out = [], seen = {};
+    (apiSubs || []).concat(rendSubs || []).forEach(function (s) {
+      if (!s || !s.url || seen[s.url]) return;
+      seen[s.url] = true;
+      out.push(s);
+    });
+    return out;
+  }
+
   function buildTitles(baseTitle, serverLabel, dubTag, maxQuality) {
     var name = "Vidly - " + serverLabel + (dubTag ? " • TR Dublaj" : "");
     var line2 = serverLabel;
@@ -277,7 +305,7 @@
             type: "hls",
             provider: "vidly",
             headers: { "User-Agent": UA, Referer: BASE + "/" },
-            subtitles: trSubs
+            subtitles: mergeSubs(trSubs, renditionSubs(masterInfo, stream.url))
           });
         }
 
@@ -314,7 +342,7 @@
                     type: "hls",
                     provider: "vidly",
                     headers: { "User-Agent": UA, Referer: BASE + "/" },
-                    subtitles: trSubs
+                    subtitles: mergeSubs(trSubs, renditionSubs(info, stream.url))
                   });
                 } else {
                   addStream("Zephyr", stream, info);
