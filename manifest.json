@@ -467,7 +467,7 @@
       "id": "4karchive",
       "name": "4K Archive",
       "version": "1.0.0",
-      "description": "111477 Archive (st.111477.xyz) dogrudan dosya arsivi; kullanici config'i (quality=4k) ile 2160p MKV akislar, workers.dev uzerinden direkt linkler.",
+      "description": "111477 Archive dogrudan dosya arsivi; kullanici config'i (quality=4k) ile 2160p MKV akislar, workers.dev uzerinden direkt linkler.",
       "filename": "providers/4karchive.js",
       "supportedTypes": [
         "movie",
