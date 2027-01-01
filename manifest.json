@@ -1,6 +1,6 @@
 {
   "name": "Justelemir",
-  "version": "2.8.2",
+  "version": "2.8.3",
   "description": "Dexter.pw, KMMovies, YTS, VidCloud, NetMirror, PopWatch, Vidlove, VidRift, VidBolt, ThugTV, 123Movies, VixSrc, VidRock, 4KHDHub, 4KHD Club, MoviesDrive, UHDMovies, TungTube, Koddo, JustBox sağlayıcıları",
   "scrapers": [
     {
@@ -212,7 +212,7 @@
     {
       "id": "aoneroom",
       "name": "123Movies",
-      "version": "1.4.0",
+      "version": "1.5.0",
       "description": "aoneroom altyapısı; 1080p'ye kadar MP4, SRT altyazı",
       "filename": "providers/aoneroom.js",
       "supportedTypes": [
@@ -445,7 +445,7 @@
     {
       "id": "cinejoy",
       "name": "Cinejoy",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Cinejoy (cinejoy.pk / Wing) arsivi; 1080p/2160p HLS varyantlari (gercek cozunurluk dogrulamali), senkron TR altyazi (yalniz Turkce).",
       "filename": "providers/cinejoy.js",
       "supportedTypes": [
